@@ -26,7 +26,8 @@
     "setup": "node scripts/setup.mjs",
     "sync": "node scripts/sync-behaviors.mjs",
     "build": "node scripts/build-app.mjs --organism lolo/coder/organisms/coder.lolo --out dist/client --program dist/app.orb",
-    "start": "sh scripts/start-app.sh"
+    "start": "sh scripts/start-app.sh",
+    "test": "node --test scripts/*.test.mjs"
   },
   "peerDependencies": {
     "@almadar/std": "^17.6.0"

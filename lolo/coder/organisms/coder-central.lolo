@@ -1,0 +1,79 @@
+app coder-central [
+  signUp: true,
+  version: "1.0.0",
+  env: ["CORS_ORIGIN", "PORT", "ORB_PUBLIC_ORIGIN", "NODE_ENV", "AUTH_PROVIDER", "OIDC_ISSUER_URL", "OIDC_AUDIENCE", "GOOGLE_CLIENT_ID", "PATH", "HOME", "ORB_BIN", "ALMADAR_VECTORS_DIR", "EMBEDDING_PROVIDER", "EMBEDDING_API_KEY", "OPEN_ROUTER_API_KEY", "EMBEDDING_MODEL", "LMSTUDIO_EMBEDDING_MODEL", "LMSTUDIO_HOST"],
+  exec: [env ORB_BIN, "orb"],
+  fs: { cwd: "dist/client/**": [read], cwd: "**/*.lolo": [read, write], cwd: "**": [read, create, meta], cwd: "node_modules/**": [read], env ALMADAR_VECTORS_DIR: "**": [read, write, remove, create] },
+  net: { "10.250.62.2:5432": [tcp], "127.0.0.1:8080": [tcp], "0.0.0.0:3000": [listen], "0.0.0.0", env PORT: [listen], "openrouter.ai:443": [tcp] },
+  kv: { postgresSessions: [read, write] },
+  inbound: ["cli-agent"],
+  description: "coder-central — Orb Coder at https://coder.almadar.io on the Almadar box: every orbital of std-coder with the router's and the agent's model calls sent to OpenRouter (qwen/qwen4-35b-a3b, the model the coding evals are measured on) and behavior search embedding through OpenRouter (EMBEDDING_PROVIDER and EMBEDDING_MODEL in the fleet manifest). Each person's files go under data/orb-coder/<their id>/ on the box's disk. Rows live in the box Postgres database orb_coder; sign-in is the almadar issuer.",
+  theme: "orb-dark",
+  themes: ["orb-dark", "orb-light"],
+  origin: "https://coder.almadar.io",
+  siteName: "Orb Coder",
+  signIn: "/login",
+  store: Rows
+]
+;; @capabilities "coding agent web app, describe an app and get a validated .lolo program, hosted model"
+
+uses Coder from "coder/std-coder"
+
+orbital Rows = Coder.orbitals.Rows {
+  traits {
+    RowsRowStoreDriver {
+      config {
+        host: "10.250.62.2"
+        url: "postgres://orb_coder@10.250.62.2:5432/orb_coder"
+      }
+    }
+  }
+}
+
+orbital Desk = Coder.orbitals.Desk {
+  config {
+    workspaceDir: "data/orb-coder"
+  }
+}
+
+orbital Api = Coder.orbitals.Api {
+  config {
+    keysHost: "127.0.0.1"
+    keysPort: 8080
+    keysPath: "/apps/almadar-auth/api/hooks/jwks"
+    ;; Caddy on the box is the one proxy in front that appends the client.
+    trustedProxyHops: 1
+  }
+}
+
+orbital Agent = Coder.orbitals.Agent {
+  config {
+    provider: openrouter
+    model: "qwen/qwen4-35b-a3b"
+  }
+}
+
+orbital Route = Coder.orbitals.Route {
+  config {
+    model: "qwen/qwen4-35b-a3b"
+  }
+  traits {
+    RouteRouteLlm {
+      config {
+        provider: openrouter
+        basePath: "/api/v1"
+      }
+    }
+    RouteRouteHttp {
+      config {
+        host: "openrouter.ai"
+        port: 443
+        tls: true
+        serverName: "openrouter.ai"
+        credential: "OPEN_ROUTER_API_KEY"
+        credentialHeader: "authorization"
+        credentialPrefix: "Bearer "
+      }
+    }
+  }
+}
