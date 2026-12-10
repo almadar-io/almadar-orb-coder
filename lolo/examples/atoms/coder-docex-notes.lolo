@@ -1,0 +1,108 @@
+app coder-docex-notes [
+  version: "1.0.0",
+  description: "std-orb-docex-notes — a stored list with a form: the list loads on mount, the form saves a new note, and a listens route reloads the list."
+]
+orbital NotesOrbital {
+  entity Note [persistent: docex_notes, browser] {
+    @create none "A program that holds these rows signs no one in, so any visitor may create them."
+    @read none "This program declares no identity entity, so it has no signed-in viewer to scope reads to: every visitor may read these rows."
+    id : string!
+    title : string!
+    body : string = ""
+    instances [
+      { id: "N-1", title: "Read about the closed circuit", body: "Event, guard, transition, effects, UI." },
+      { id: "N-2", title: "Run orb validate", body: "Zero errors and zero warnings is the bar." }
+    ]
+  }
+
+  trait NoteList -> Note [client] {
+    initial: loading
+
+    state loading {
+      INIT -> loading
+        (fetch Note { limit: 100, emit: { success: NotesLoaded, failure: NotesFailed } })
+        (render-ui main { type: skeleton, variant: list, rows: 2 })
+      NotesLoaded -> ready
+        (emit MOVED { event: "NotesLoaded" })
+        (render-ui main { type: data-list, entity: ?data, itemClickEvent: OPEN, fields: [{ name: "title", label: "Title", variant: h3 }, { name: "body", label: "Note", variant: body }], emptyTitle: "No notes yet", emptyDescription: "Add one with the form.", emptyIcon: "file-text" })
+      NotesFailed -> ready
+        (emit MOVED { event: "NotesFailed" })
+        (render-ui main { type: alert, variant: error, message: ?error })
+    }
+
+    state ready {
+      OPEN -> ready
+        (emit MOVED { event: "OPEN" })
+        (notify info (str/concat ?row.title ": " ?row.body))
+      RELOAD -> loading
+        (emit MOVED { event: "RELOAD" })
+        (fetch Note { limit: 100, emit: { success: NotesLoaded, failure: NotesFailed } })
+    }
+
+    emits {
+      NotesLoaded {
+        data : [Note]!
+      }
+      NotesFailed {
+        error : string
+      }
+      MOVED -> external {
+        event : string!
+      }
+        @description "Each move names the event it took, so the diagram beside the demo can follow it."
+    }
+
+    listens {
+      NoteForm.NOTE_SAVED -> RELOAD
+      OPEN {
+        id : Note.id!
+        row : Note!
+      }
+    }
+  }
+
+  trait NoteForm -> Note [client] {
+    initial: editing
+
+    state editing {
+      INIT -> editing
+        (render-ui main { type: form-section, fields: [{ name: "title", label: "title" }, { name: "body", label: "body" }], submitEvent: SAVE, mode: create, entity: {} })
+      SAVE -> editing
+        (emit MOVED { event: "SAVE" })
+        (persist create Note ?data { emit: { failure: NoteSaveFailed } })
+        (emit NOTE_SAVED)
+        (render-ui main { type: form-section, fields: [{ name: "title", label: "title" }, { name: "body", label: "body" }], submitEvent: SAVE, mode: create, entity: {} })
+      NoteSaveFailed -> editing
+        (notify error (str/concat "Couldn't save the note — " (default ?error "")))
+    }
+
+    emits {
+      NOTE_SAVED
+        @description "A note was stored."
+      NoteSaveFailed {
+        error : string
+      }
+      MOVED -> external {
+        event : string!
+      }
+        @description "Each move names the event it took, so the diagram beside the demo can follow it."
+    }
+
+    listens {
+      SAVE {
+        data : @entity!
+      }
+    }
+  }
+
+  trait NotesStage -> Note [client] {
+    initial: idle
+
+    state idle {
+      INIT -> idle
+        (render-ui main { type: stack, direction: vertical, gap: lg, children: [@trait.NoteList, @trait.NoteForm] })
+    }
+  }
+
+  page "/notes" -> NotesStage
+}

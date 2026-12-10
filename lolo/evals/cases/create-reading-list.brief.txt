@@ -1,0 +1,137 @@
+Request: a reading list. Each item has a title, an author and a done flag. One page lists the items, has a form to add one, and lets you mark an item done.
+
+File: reading-list.lolo (it does not exist yet).
+
+Entity: ReadingItem, stored (persistent), with id : string!, title : string!, author : string = "", done : boolean = false.
+
+Behaviors to reuse: none; the example's own traits are enough.
+
+UI patterns:
+- data-list: shows the items. Props: entity (the rows), fields (name, label, variant), itemActions (label, event), itemClickEvent (required; a row click sends { id, row }).
+- form-section: the add form. Props: fields (name, label), submitEvent, mode: create, entity.
+
+Checks the result must pass:
+- orb validate reports no errors and no warnings.
+- The entity ReadingItem has title, author and done.
+- The form creates a ReadingItem.
+- A row action marks an item done.
+- A page shows the list and the form.
+
+Example program written in this language (a task list; adapt it):
+app std-orb-docex-tasks [
+  version: "1.0.0",
+  description: "std-orb-docex-tasks — a task manager: stored tasks, a form that adds one, row actions that complete or delete, and a list that reloads after every write."
+]
+orbital TasksOrbital {
+  entity Task [persistent: docex_tasks, browser] {
+    @create none "A program that holds these rows signs no one in, so any visitor may create them."
+    @read none "This program declares no identity entity, so it has no signed-in viewer to scope reads to: every visitor may read these rows."
+    id : string!
+    title : string!
+    done : boolean = false
+    instances [
+      { id: "T-1", title: "Sketch the states", done: true },
+      { id: "T-2", title: "Write the transitions", done: false },
+      { id: "T-3", title: "Run orb validate", done: false }
+    ]
+  }
+
+  trait TaskList -> Task [client] {
+    initial: loading
+
+    state loading {
+      INIT -> loading
+        (fetch Task { limit: 100, emit: { success: TasksLoaded, failure: TasksFailed } })
+        (render-ui main { type: skeleton, variant: list, rows: 3 })
+      TasksLoaded -> ready
+        (emit MOVED { event: "TasksLoaded" })
+        (render-ui main { type: data-list, entity: ?data, itemClickEvent: COMPLETE, fields: [{ name: "title", label: "Task", variant: h3 }, { name: "done", label: "Done", variant: badge, labels: { "true": "Done", "false": "Open" } }], itemActions: [{ label: "Complete", event: COMPLETE, variant: ghost, when: (fn row (not (object/get @row done false))) }, { label: "Delete", event: DELETE, variant: danger }], emptyTitle: "Nothing to do", emptyDescription: "Add a task with the form.", emptyIcon: "check-circle" })
+      TasksFailed -> ready
+        (emit MOVED { event: "TasksFailed" })
+        (render-ui main { type: alert, variant: error, message: ?error })
+    }
+
+    state ready {
+      COMPLETE -> loading
+        (emit MOVED { event: "COMPLETE" })
+        (persist update Task (object/merge ?row { done: true }) { emit: { failure: TasksFailed } })
+        (fetch Task { limit: 100, emit: { success: TasksLoaded, failure: TasksFailed } })
+      DELETE -> loading
+        (emit MOVED { event: "DELETE" })
+        (persist delete Task ?id { emit: { failure: TasksFailed } })
+        (fetch Task { limit: 100, emit: { success: TasksLoaded, failure: TasksFailed } })
+      RELOAD -> loading
+        (emit MOVED { event: "RELOAD" })
+        (fetch Task { limit: 100, emit: { success: TasksLoaded, failure: TasksFailed } })
+    }
+
+    emits {
+      TasksLoaded {
+        data : [Task]!
+      }
+      TasksFailed {
+        error : string
+      }
+      MOVED -> external {
+        event : string!
+      }
+        @description "Each move names the event it took, so the diagram beside the demo can follow it."
+    }
+
+    listens {
+      TaskForm.TASK_ADDED -> RELOAD
+      COMPLETE {
+        id : Task.id!
+        row : Task!
+      }
+      DELETE {
+        id : Task.id!
+      }
+    }
+  }
+
+  trait TaskForm -> Task [client] {
+    initial: editing
+
+    state editing {
+      INIT -> editing
+        (render-ui main { type: form-section, fields: [{ name: "title", label: "title" }], submitEvent: SAVE, mode: create, entity: {} })
+      SAVE -> editing
+        (emit MOVED { event: "SAVE" })
+        (persist create Task ?data { emit: { failure: TaskSaveFailed } })
+        (emit TASK_ADDED)
+        (render-ui main { type: form-section, fields: [{ name: "title", label: "title" }], submitEvent: SAVE, mode: create, entity: {} })
+      TaskSaveFailed -> editing
+        (notify error (str/concat "Couldn't save the task — " (default ?error "")))
+    }
+
+    emits {
+      TASK_ADDED
+        @description "A task was stored."
+      TaskSaveFailed {
+        error : string
+      }
+      MOVED -> external {
+        event : string!
+      }
+        @description "Each move names the event it took, so the diagram beside the demo can follow it."
+    }
+
+    listens {
+      SAVE {
+        data : @entity!
+      }
+    }
+  }
+
+  trait TasksStage -> Task [client] {
+    initial: idle
+
+    state idle {
+      INIT -> idle
+        (render-ui main { type: stack, direction: vertical, gap: lg, children: [@trait.TaskList, @trait.TaskForm] })
+    }
+  }
+
+  page "/tasks" -> TasksStage
+}

@@ -1,0 +1,57 @@
+app coder-docex-picker [
+  version: "1.0.0",
+  description: "std-orb-docex-picker — composition plus wiring: a stored, seeded list composed from a standard behavior, and a hand-written trait that listens to the list's row-click event and reacts to the picked row."
+]
+orbital PickerOrbital {
+  uses Browse from "std/behaviors/std-browse"
+
+  entity Book [persistent: docex_picker_books, browser] {
+    @create none "A program that holds these rows signs no one in, so any visitor may create them."
+    @read none "This program declares no identity entity, so it has no signed-in viewer to scope reads to: every visitor may read these rows."
+    id : string!
+    name : string!
+    author : string = ""
+    instances [
+      { id: "B-1", name: "Structure and Interpretation", author: "Abelson and Sussman" },
+      { id: "B-2", name: "Communicating Sequential Processes", author: "Hoare" },
+      { id: "B-3", name: "The Art of Computer Programming", author: "Knuth" }
+    ]
+  }
+
+  trait PickerPage -> Book [client] {
+    initial: idle
+
+    state idle {
+      INIT -> idle
+        (render-ui main { type: stack, direction: vertical, gap: lg, children: [@trait.BookShelf] })
+    }
+  }
+
+  trait BookShelf = Browse.traits.BrowseItemBrowse -> Book [client] {
+    config {
+      browseLook: feed
+      bodySearch: false
+      fields: [{ name: "name", label: "Title", variant: h3 }, { name: "author", label: "Author", variant: caption }]
+    }
+  }
+
+  trait BookPicked -> Book [client] {
+    initial: idle
+
+    state idle {
+      INIT -> idle
+      PICKED -> idle
+        (notify info (str/concat "Picked " ?row.name))
+    }
+
+    listens {
+      BookShelf.VIEW -> PICKED
+      PICKED {
+        id : Book.id!
+        row : Book!
+      }
+    }
+  }
+
+  page "/picker" -> PickerPage, BookPicked
+}

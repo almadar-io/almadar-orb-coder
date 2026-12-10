@@ -1,0 +1,412 @@
+app talk-task-board [
+  version: "1.0.0",
+  description: "talk-task-board — a small task board for the conference demo: add a task, mark it done, delete it. Creating and completing are declared inputs an assistant may call; deleting is a person's button only: any task for the roles named in `deleteRoles`, and their own task for the person who created it."
+]
+;; @capabilities "task board, to-do list, add task, complete task, mark task done, delete task"
+orbital TalkTaskOrbital {
+  uses Stack from "std/behaviors/ui-stack"
+  uses Typo from "std/behaviors/ui-typography"
+  uses FormSection from "std/behaviors/ui-form-section"
+  uses RecordDrawer from "std/behaviors/std-record-drawer"
+
+  entity TalkTask [persistent: talkTasks] {
+    @create none "This demo declares no identity entity, so no signed-in viewer exists to own these rows: every visitor may create them."
+    @read none "This demo declares no identity entity, so it has no signed-in viewer to scope reads to: every visitor may read these rows."
+    @index { fields: ["done"] }
+    id : string!
+    title : string! @description "What has to be done." @synonyms "name, task, to-do" @mock "book the venue, prepare the demo, order the catering, print the handouts, send the slides to the organisers"
+    done : boolean @description "Whether the task is finished." @synonyms "completed, finished, checked" = false
+    createdBy : string @description "The id of the person who created the task." = ""
+    createdByName : string @description "The name of the person who created the task." = ""
+  }
+
+  trait TalkTaskBoard -> TalkTask {
+    initial: composing
+
+    state composing {
+      INIT -> composing
+        (render-ui main <Stack direction={vertical} gap={sm}>
+          <Typo.traits.TypographyRender linkedEntity={TalkTask} content={"To-do list"} size={lg} variant={h4} />
+          <trait.TalkTaskAdd />
+          <trait.TalkTaskOpen />
+          <Typo.traits.TypographyRender linkedEntity={TalkTask} color={muted} content={"Completed"} size={sm} variant={overline} />
+          <trait.TalkTaskDone />
+        </Stack>)
+    }
+  }
+
+  trait TalkTaskAdd -> TalkTask {
+    initial: ready
+
+    state ready {
+      INIT -> ready
+        (render-ui main <ChatBar placeholder={"Add a task…"} sendEvent={ADD_TEXT} />)
+      ADD_TEXT -> ready
+        (emit TASK_ADD_REQUESTED { title: ?message })
+        (render-ui main <ChatBar placeholder={"Add a task…"} sendEvent={ADD_TEXT} />)
+    }
+
+    emits {
+      TASK_ADD_REQUESTED -> external {
+        title : string!
+      }
+        @description "A person submitted the add-task form."
+        @synonyms "add task, new task"
+        @tier "domain"
+    }
+
+    listens {
+      ADD_TEXT {
+        message : string!
+      }
+        @description "A task title was typed and sent."
+        @synonyms "submit, save, add"
+        @tier "domain"
+    }
+  }
+
+  trait TalkTaskOpen -> TalkTask {
+    initial: idle
+
+    state idle {
+      INIT -> idle
+        (fetch TalkTask {
+          emit: { failure: TalkTaskOpenLoadFailed, success: TalkTaskOpenLoaded }
+          limit: 200
+          filter: (= (object/get @entity done) false)
+        })
+      TalkTaskOpenLoaded -> idle when (= (array/len ?data) 0)
+        (render-ui main <Stack direction={vertical} gap={none}>
+          <Typo.traits.TypographyRender linkedEntity={TalkTask} color={muted} content={"Nothing to do."} size={sm} variant={body} />
+        </Stack>)
+      TalkTaskOpenLoaded -> idle when (> (array/len ?data) 0)
+        (render-ui main <DataList entity={?data} itemClickEvent={TASK_PICK} emptyMessage={"Nothing to do."} look={dense} variant={card} maxInlineActions={2} pageSize={0} fields={[{
+          name: title
+          variant: body
+        }, {
+          name: createdByName
+          label: "Created by"
+          icon: user
+          variant: small
+        }]} itemActions={[{
+          event: TASK_COMPLETE_REQUESTED
+          icon: check
+          label: Done
+          variant: primary
+        }, {
+          event: TASK_DELETE_REQUESTED
+          icon: trash-2
+          label: Delete
+          variant: ghost
+        }]} />)
+      TASK_PICK -> idle
+        (emit TASK_OPENED { id: ?id, label: (default ?row.title "") })
+      TalkTaskOpenLoadFailed -> idle
+        (notify error (str/concat "Couldn't load the tasks — " (default ?error "")))
+    }
+
+    emits {
+      TASK_OPENED {
+        id : string!
+        label : string
+      }
+        @description "A task row was clicked: the task opens in the page's drawer."
+        @tier "presentation"
+      TASK_COMPLETE_REQUESTED -> external {
+        id : string!
+        row : TalkTask
+      }
+        @description "A person pressed Done on an open task."
+        @synonyms "done, complete, finish"
+        @tier "domain"
+      TASK_DELETE_REQUESTED -> external {
+        id : string!
+        row : TalkTask
+      }
+        @description "A person pressed Delete on an open task."
+        @synonyms "delete, remove"
+        @tier "domain"
+      TalkTaskOpenLoaded {
+        data : [TalkTask]!
+      }
+        @tier "internal"
+      TalkTaskOpenLoadFailed {
+        error : string
+        code : string
+      }
+        @tier "internal"
+    }
+
+    listens {
+      TASK_PICK {
+        id : string!
+        row : TalkTask!
+      }
+        @tier "presentation"
+      TalkTaskRules.TASK_CHANGED -> INIT
+    }
+  }
+
+  trait TalkTaskDone -> TalkTask {
+    initial: idle
+
+    state idle {
+      INIT -> idle
+        (fetch TalkTask {
+          emit: { failure: TalkTaskDoneLoadFailed, success: TalkTaskDoneLoaded }
+          limit: 200
+          filter: (= (object/get @entity done) true)
+        })
+      TalkTaskDoneLoaded -> idle when (= (array/len ?data) 0)
+        (render-ui main <Stack direction={vertical} gap={none}>
+          <Typo.traits.TypographyRender linkedEntity={TalkTask} color={muted} content={"Nothing completed yet."} size={sm} variant={body} />
+        </Stack>)
+      TalkTaskDoneLoaded -> idle when (> (array/len ?data) 0)
+        (render-ui main <DataList entity={?data} itemClickEvent={TASK_PICK} emptyMessage={"Nothing completed yet."} look={dense} variant={card} maxInlineActions={1} pageSize={0} fields={[{
+          name: title
+          variant: caption
+        }, {
+          name: createdByName
+          label: "Created by"
+          icon: user
+          variant: small
+        }]} itemActions={[{
+          event: TASK_DELETE_REQUESTED
+          icon: trash-2
+          label: Delete
+          variant: ghost
+        }]} />)
+      TASK_PICK -> idle
+        (emit TASK_OPENED { id: ?id, label: (default ?row.title "") })
+      TalkTaskDoneLoadFailed -> idle
+        (notify error (str/concat "Couldn't load the done tasks — " (default ?error "")))
+    }
+
+    emits {
+      TASK_OPENED {
+        id : string!
+        label : string
+      }
+        @description "A task row was clicked: the task opens in the page's drawer."
+        @tier "presentation"
+      TASK_DELETE_REQUESTED -> external {
+        id : string!
+        row : TalkTask
+      }
+        @description "A person pressed Delete on a done task."
+        @synonyms "delete, remove"
+        @tier "domain"
+      TalkTaskDoneLoaded {
+        data : [TalkTask]!
+      }
+        @tier "internal"
+      TalkTaskDoneLoadFailed {
+        error : string
+        code : string
+      }
+        @tier "internal"
+    }
+
+    listens {
+      TASK_PICK {
+        id : string!
+        row : TalkTask!
+      }
+        @tier "presentation"
+      TalkTaskRules.TASK_CHANGED -> INIT
+    }
+  }
+
+  trait TalkTaskDrawer = RecordDrawer.traits.RecordDrawer {
+    config {
+      contentTrait: @trait.TalkTaskDetail
+      kinds: [{ kind: "task", children: [<trait.TalkTaskDetail />], openPage: false }]
+    }
+
+    listens {
+      TalkTaskOpen.TASK_OPENED -> VIEW with { id: ?id, kind: "task", label: (default ?label "") }
+      TalkTaskDone.TASK_OPENED -> VIEW with { id: ?id, kind: "task", label: (default ?label "") }
+    }
+  }
+
+  trait TalkTaskDetail -> TalkTask {
+    initial: idle
+
+    state idle {
+      INIT -> idle
+      OPEN_TASK -> idle when (= ?kind "task")
+        (render-ui main { type: skeleton, variant: card })
+        (fetch TalkTask {
+          id: ?id
+          emit: { failure: TalkTaskDetailFailed, success: TalkTaskDetailRead }
+        })
+      TalkTaskDetailRead -> idle
+        (render-ui main <DetailPanel entity={?data} surface={none} fields={[{
+          name: title
+          label: "Task"
+        }, {
+          name: done
+          label: "Done"
+        }]} />)
+      TalkTaskDetailFailed -> idle
+        (render-ui main { type: error-state, title: "Couldn't load the task", message: (default ?error "") })
+    }
+
+    emits {
+      TalkTaskDetailRead {
+        data : TalkTask!
+      }
+        @tier "internal"
+      TalkTaskDetailFailed {
+        error : string
+        code : string
+      }
+        @tier "internal"
+    }
+
+    listens {
+      TalkTaskDrawer.OPEN_RECORD -> OPEN_TASK
+      OPEN_TASK {
+        id : string!
+        kind : string
+      }
+        @tier "presentation"
+      TalkTaskDetailRead {
+        data : TalkTask!
+      }
+        @tier "internal"
+      TalkTaskDetailFailed {
+        error : string
+        code : string
+      }
+        @tier "internal"
+    }
+  }
+
+  trait TalkTaskRules -> TalkTask {
+    initial: ready
+
+    state ready {
+      INIT -> ready
+      DO_CREATE -> saving
+        (persist create TalkTask { title: ?title, done: false, createdBy: @user.id, createdByName: (default @user.name "someone") } {
+          emit: { failure: TASK_SAVE_FAILED, success: TASK_ADDED }
+        })
+      DO_COMPLETE -> saving
+        (persist update TalkTask { id: ?id, done: true } {
+          emit: { failure: TASK_SAVE_FAILED, success: TASK_COMPLETED }
+        })
+      DO_DELETE -> checking
+        (fetch TalkTask {
+          emit: { failure: TASK_SAVE_FAILED, success: DELETE_ROW_READ }
+          limit: 1
+          filter: (= (object/get @entity id) ?id)
+        })
+    }
+
+    state checking {
+      INIT -> ready
+      DELETE_ROW_READ -> checking when (and (> (array/len ?data) 0) (or (= (array/len @config.deleteRoles) 0) (array/includes @config.deleteRoles @user.role) (array/some ?data (fn r (= @r.createdBy @user.id)))))
+        (emit DELETE_ALLOWED { id: (default (array/nth (array/map ?data (fn r @r.id)) 0) "") })
+      DELETE_ALLOWED -> saving
+        (persist delete TalkTask ?id {
+          emit: { failure: TASK_SAVE_FAILED, success: TASK_REMOVED }
+        })
+      DELETE_ROW_READ -> ready when (not (and (> (array/len ?data) 0) (or (= (array/len @config.deleteRoles) 0) (array/includes @config.deleteRoles @user.role) (array/some ?data (fn r (= @r.createdBy @user.id))))))
+        (notify error "Only the owner, or the person who created a task, may delete it.")
+      TASK_SAVE_FAILED -> ready
+        (notify error (str/concat "Couldn't read the task — " (default ?error "")))
+    }
+
+    state saving {
+      INIT -> ready
+      TASK_ADDED -> ready
+        (notify success "Task added.")
+        (emit TASK_CHANGED {})
+      TASK_COMPLETED -> ready
+        (notify success "Task completed.")
+        (emit TASK_CHANGED {})
+      TASK_REMOVED -> ready
+        (notify success "Task deleted.")
+        (emit TASK_CHANGED {})
+      TASK_SAVE_FAILED -> ready
+        (notify error (str/concat "Couldn't save the task — " (default ?error "")))
+    }
+
+    emits {
+      TASK_CHANGED -> external {
+        id : string
+      }
+        @description "Signals a task was added, finished or removed."
+        @synonyms "task saved, task changed"
+        @tier "domain"
+      DELETE_ALLOWED {
+        id : string!
+      }
+        @description "The delete passed the check on who may delete this task."
+        @tier "internal"
+      TASK_SAVE_FAILED {
+        error : string
+        code : string
+      }
+        @description "Indicates a task change failed to persist."
+        @synonyms "error, failure, rejected"
+        @tier "internal"
+    }
+
+    listens {
+      DO_CREATE -> input {
+        title : string!
+      }
+        @description "Create a task with this title."
+        @synonyms "new task, add task, create task"
+        @tier "domain"
+      DO_COMPLETE -> input {
+        id : string!
+      }
+        @description "Mark a task as done. Pass the task's id, never its title: read the tasks first and take the id of the one whose title matches."
+        @synonyms "complete task, finish task, check off, mark done"
+        @tier "domain"
+      DO_DELETE {
+        id : string!
+      }
+        @description "A person pressed Delete on a task row."
+        @synonyms "remove, erase, discard"
+        @tier "presentation"
+      TASK_CHANGED
+        @tier "internal"
+      DELETE_ROW_READ {
+        data : [TalkTask]!
+      }
+        @tier "internal"
+      DELETE_ALLOWED {
+        id : string!
+      }
+        @tier "internal"
+      TASK_ADDED
+        @tier "internal"
+      TASK_COMPLETED
+        @tier "internal"
+      TASK_REMOVED
+        @tier "internal"
+      TASK_SAVE_FAILED {
+        error : string
+        code : string
+      }
+        @tier "internal"
+      TalkTaskAdd.TASK_ADD_REQUESTED -> DO_CREATE
+      TalkTaskOpen.TASK_COMPLETE_REQUESTED -> DO_COMPLETE
+      TalkTaskOpen.TASK_DELETE_REQUESTED -> DO_DELETE
+      TalkTaskDone.TASK_DELETE_REQUESTED -> DO_DELETE
+    }
+
+    config {
+      deleteRoles : [string] = []
+        @label "Who may delete"
+        @description "The roles that may delete any task with the Delete button; the person who created a task may always delete it. Empty: anyone may."
+        @tier "domain"
+    }
+  }
+
+  page "/tasks" as TalkTaskPage -> TalkTaskBoard, TalkTaskAdd, TalkTaskOpen, TalkTaskDone, TalkTaskRules, TalkTaskDrawer, TalkTaskDetail
+}

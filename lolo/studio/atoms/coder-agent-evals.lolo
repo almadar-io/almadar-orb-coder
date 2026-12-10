@@ -1,0 +1,314 @@
+app coder-agent-evals [
+  version: "1.0.0",
+  stdio: [out],
+  exec: [env ORB_BIN, "orb"],
+  env: ["AGENT_EVALS_CASES", "ORB_BIN", "PATH", "HOME"],
+  fs: { cwd: "**": [read, write, create, remove, meta], env AGENT_EVALS_CASES: "**": [read] },
+  description: "studio-agent-evals — measures the coding agent (studio-coding-agent) as a creator and as a fixer. On INIT it makes the directory it runs in the working directory (os/chdir, which the coding agent's FIX_REQUESTED resolves the file under) and plays every case of the `cases` knob in order, one at a time. A case names a file under `workDir`/<case id>/ in the working directory; its `start` and `brief` files are read from the folder the AGENT_EVALS_CASES variable names; a create case starts from the case's `start` file or from no file at all, the start file is first written as it is and must pass `orb validate --deny-warnings` (the agent's gate; a start that does not is a prepare-failed case, not charged to the agent); a fix case then breaks the copy by its `breaks` (at least one; each `find` is found exactly once in the start file and replaced by its `replace`, in order). The agent gets the case's prompt (the `prompt` text, or the text of the `brief` file) through FIX_REQUESTED (`create: true` for a create case), with writes scoped to that file and the case's repair budget. When it answers (AGENT_FINISHED) the file is read back and lowered, and every declared check is judged on the lowered program: field (an entity field, its values and default), instances (how many rows an entity declares), composed (a trait composed from a ref onto an entity), persists (a persist action on an entity anywhere), renders (a trait, or any trait, renders a pattern, with exactly these fields in this order), page (a page at a path whose trait embeds these traits, by ref or name, in this order) and restored (the fixed file lowers to the same program as the start file, so an equivalent spelling such as `bool` for `boolean` counts). A case passes when the agent answered valid and every check holds. Each case is printed as one scorecard line and appended as one JSON row, with the run label, to `workDir`/results.jsonl; the run ends with one summary line."
+]
+;; @capabilities "evaluate a coding agent, creator eval, fixer eval, declared checks on the lowered program, eval scorecard, pass rate"
+
+type AgentEvalCheck = { kind : "field" | "instances" | "composed" | "persists" | "renders" | "listens" | "page" | "restored"!, entity : string, field : string, values : [string], default : string, count : number, ref : string, action : string, trait : string, pattern : string, fields : [string], path : string, embeds : [string] }
+type AgentEvalBreak = { find : string!, replace : string! }
+
+type AgentEvalCase = { id : string!, kind : "create" | "fix"!, file : string!, start : string, breaks : [AgentEvalBreak], prompt : string, brief : string, maxRepairs : number, checks : [AgentEvalCheck]! }
+type AgentEvalValue = string | number | boolean | [AgentEvalValue?] | Map string AgentEvalValue?
+type AgentEvalList = [AgentEvalValue?]
+type AgentEvalNode = Map string AgentEvalValue?
+type AgentEvalNodes = [AgentEvalNode]
+type AgentEvalField = { name : string!, values : [string], default : AgentEvalValue? }
+type AgentEvalEntity = { name : string!, fields : [AgentEvalField]!, instances : [AgentEvalNode] }
+type AgentEvalTraitRef = { ref : string }
+type AgentEvalSource = { trait : string }
+type AgentEvalListen = { event : string!, source : AgentEvalSource }
+type AgentEvalTrait = { name : string!, ref : string, linkedEntity : string, stateMachine : AgentEvalValue?, listens : [AgentEvalListen] }
+type AgentEvalPage = { path : string, traits : [AgentEvalTraitRef] }
+type AgentEvalOrbital = { name : string!, entity : AgentEvalEntity!, auxiliaryEntities : [AgentEvalEntity], traits : [AgentEvalTrait]!, pages : [AgentEvalPage] }
+type AgentEvalProgram = { orbitals : [AgentEvalOrbital]! }
+type AgentEvalVerdict = { label : string!, ok : boolean! }
+type AgentEvalRow = { runLabel : string!, caseId : string!, kind : string!, verdict : "pass" | "fail"!, valid : boolean!, code : string!, checksPassed : number!, checksTotal : number!, failedChecks : [string]!, attempts : number!, promptTokens : number!, completionTokens : number!, modelCalls : number!, toolCalls : number!, seconds : number!, model : string!, answer : string! }
+
+orbital StudioAgentEvals {
+  uses Cli from "std/behaviors/std-cli"
+
+  entity AgentEvalRun [runtime] {
+    id : string!
+    index : number = 0
+    current : AgentEvalCase = { id: "", kind: create, file: "", start: "", breaks: [], prompt: "", brief: "", maxRepairs: 2, checks: [] }
+    dest : string = ""
+    original : string = ""
+    originalProgram : AgentEvalProgram = { orbitals: [] }
+    after : string = ""
+    startedAt : instant = "1970-01-01T00:00:00Z"
+    status : number = 0
+    answer : string = ""
+    code : string = ""
+    attempts : number = 0
+    promptTokens : number = 0
+    completionTokens : number = 0
+    modelCalls : number = 0
+    toolCalls : number = 0
+    seconds : number = 0
+    model : string = ""
+    verdicts : [AgentEvalVerdict] = []
+    passed : number = 0
+    played : number = 0
+  }
+
+  trait AgentEvalDriver -> AgentEvalRun {
+    config {
+      cases : [AgentEvalCase] = []
+        @label "Eval cases"
+        @description "The suite, played in order."
+        @tier "policy"
+      runLabel : string = "run"
+        @label "Run label"
+        @description "Names this run in every saved row, so runs before and after a harness change can be compared."
+        @tier "policy"
+      provider : string = "lmstudio"
+        @label "Provider"
+        @description "The LLM provider the agent runs on."
+        @tier "policy"
+      model : string = "qwen4-35b-a3b"
+        @label "Model"
+        @description "The model the agent runs on."
+        @tier "policy"
+      workDir : string = "work"
+        @label "Work directory"
+        @description "Where each case's file is written (a folder per case), a path under the working directory."
+        @tier "infra"
+    }
+    initial: idle
+
+    state idle {
+      INIT -> running
+        (set @entity.index 0)
+        (set @entity.passed 0)
+        (set @entity.played 0)
+        (os/chdir { anchor: "cwd" path: "." } { emit: { success: CWD_SET, failure: CWD_FAILED } })
+    }
+
+    state running {
+      PRINT -> running
+        (os/stdout-write (bytes/from-string ?text))
+      INIT -> running
+      CWD_SET -> running
+        (emit CASE_NEXT {})
+      CWD_FAILED -> done
+        (emit PRINT { text: (str/concat @config.runLabel ": the working directory could not be set: " ?error "\n") })
+      CASE_NEXT -> running when (< @entity.index (array/len @config.cases))
+        (set @entity.current (default (array/nth @config.cases @entity.index) @entity.current))
+        (set @entity.dest (os/path-join @config.workDir @entity.current.id @entity.current.file))
+        (set @entity.original "")
+        (set @entity.originalProgram { orbitals: [] })
+        (set @entity.after "")
+        (os/mkdir { anchor: "cwd" path: (os/path-dir @entity.dest) } true { emit: { success: DIR_MADE, failure: PREP_FAILED } })
+      CASE_NEXT -> done when (>= @entity.index (array/len @config.cases))
+        (emit PRINT { text: (str/concat "\n" @config.runLabel ": " @entity.passed " of " @entity.played " cases passed\n") })
+      DIR_MADE -> running when (= (default @entity.current.start "") "")
+        (os/remove { anchor: "cwd" path: @entity.dest } { emit: { success: FILE_READY, failure: FILE_READY } })
+      DIR_MADE -> running when (!= (default @entity.current.start "") "")
+        (os/read-file { anchor: { env: "AGENT_EVALS_CASES" } path: (default @entity.current.start "") } { emit: { success: START_READ, failure: PREP_FAILED } })
+      START_READ -> running
+        (emit START_TEXT { text: (default (bytes/to-string ?data) "") })
+      START_TEXT -> running when (and (= @entity.current.kind "fix") (= (array/len (default @entity.current.breaks [])) 0))
+        (emit PREP_FAILED { error: "the fix case declares no breaks" })
+      START_TEXT -> running when (and (= @entity.current.kind "fix") (array/some (default @entity.current.breaks []) (fn b (!= (array/len (str/split ?text @b.find)) 2))))
+        (emit PREP_FAILED { error: (str/concat "the case's find text is not found exactly once in its start file: " (str/join (array/map (array/filter (default @entity.current.breaks []) (fn b (!= (array/len (str/split ?text @b.find)) 2))) (fn b @b.find)) ", ")) })
+      START_TEXT -> running when (or (!= @entity.current.kind "fix") (and (> (array/len (default @entity.current.breaks [])) 0) (not (array/some (default @entity.current.breaks []) (fn b (!= (array/len (str/split ?text @b.find)) 2))))))
+        (set @entity.original ?text)
+        (program/read ?text { emit: { success: ORIGINAL_READ, failure: ORIGINAL_UNREAD } })
+      ORIGINAL_READ -> running
+        (set @entity.originalProgram @payload.result)
+        (os/write-file { anchor: "cwd" path: @entity.dest } (bytes/from-string @entity.original) { emit: { success: START_WRITTEN, failure: PREP_FAILED } })
+      START_WRITTEN -> running
+        (emit START_CHECK { stage: "preflight", argv: ["validate", @entity.dest, "--deny-warnings"] })
+      START_CHECKED -> running when (!= ?exitCode 0)
+        (emit PREP_FAILED { error: (str/concat "the case's start file does not validate (orb validate --deny-warnings exit " ?exitCode "):\n" ?stdout ?stderr) })
+      START_CHECKED -> running when (= ?exitCode 0)
+        (os/write-file { anchor: "cwd" path: @entity.dest } (bytes/from-string (if (= @entity.current.kind "fix") (array/reduce (default @entity.current.breaks []) @entity.original (fn acc b (str/replace @acc @b.find @b.replace))) @entity.original)) { emit: { success: FILE_READY, failure: PREP_FAILED } })
+      START_CHECK_FAILED -> running
+        (emit PREP_FAILED { error: (str/concat "the case's start file could not be validated: " ?error) })
+      ORIGINAL_UNREAD -> running
+        (emit PREP_FAILED { error: (str/concat "the case's start file does not lower: " ?error) })
+      FILE_READY -> running when (= (default @entity.current.brief "") "")
+        (emit ASK { prompt: (default @entity.current.prompt "") })
+      FILE_READY -> running when (!= (default @entity.current.brief "") "")
+        (os/read-file { anchor: { env: "AGENT_EVALS_CASES" } path: (default @entity.current.brief "") } { emit: { success: BRIEF_READ, failure: PREP_FAILED } })
+      BRIEF_READ -> running
+        (emit ASK { prompt: (default (bytes/to-string ?data) "") })
+      ASK -> running
+        (set @entity.startedAt (time/now))
+        (emit FIX_REQUESTED { prompt: ?prompt, file: @entity.dest, provider: @config.provider, model: @config.model, scope: [@entity.dest], maxRepairs: (default @entity.current.maxRepairs 2), create: (= @entity.current.kind "create") })
+      AGENT_FINISHED -> running
+        (set @entity.seconds (/ (time/diff (time/now) @entity.startedAt "ms") 1000))
+        (set @entity.status ?status)
+        (set @entity.answer ?body)
+        (set @entity.code ?code)
+        (set @entity.attempts ?attempts)
+        (set @entity.promptTokens ?promptTokens)
+        (set @entity.completionTokens ?completionTokens)
+        (set @entity.modelCalls ?modelCalls)
+        (set @entity.toolCalls ?toolCalls)
+        (set @entity.model ?model)
+        (os/read-file { anchor: "cwd" path: @entity.dest } { emit: { success: AFTER_READ, failure: AFTER_FAILED } })
+      AFTER_READ -> running
+        (set @entity.after (default (bytes/to-string ?data) ""))
+        (program/read (default (bytes/to-string ?data) "") { emit: { success: PROGRAM_READ, failure: PROGRAM_UNREAD } })
+      AFTER_FAILED -> running
+        (emit GRADED { verdicts: (array/map @entity.current.checks (fn c { label: (str/concat @c.kind " (no file: " ?error ")"), ok: false })) })
+      PROGRAM_UNREAD -> running
+        (emit GRADED { verdicts: (array/map @entity.current.checks (fn c { label: (str/concat @c.kind " (the file does not lower)"), ok: false })) })
+      PROGRAM_READ -> running
+        (let ((prog @payload.result))
+          (let ((ents (array/flatten (array/map @prog.orbitals (fn o (array/concat [@o.entity] (default @o.auxiliaryEntities []))))))
+                (trs (array/flatten (array/map @prog.orbitals (fn o @o.traits))))
+                (pgs (array/flatten (array/map @prog.orbitals (fn o (default @o.pages []))))))
+            (emit GRADED { verdicts: (array/map @entity.current.checks (fn c
+              (if (= @c.kind "field")
+                { label: (str/concat "field " (default @c.entity "") "." (default @c.field "")), ok: (let ((en (array/find @ents (fn e (= @e.name (default @c.entity "")))))) (if (= @en null) false (let ((fd (array/find @en.fields (fn f (= @f.name (default @c.field "")))))) (if (= @fd null) false (and (or (= (array/len (default @c.values [])) 0) (= (default @fd.values []) (default @c.values []))) (or (= (default @c.default "") "") (= (default (as @fd.default string) "") (default @c.default "")))))))) }
+              (if (= @c.kind "instances")
+                { label: (str/concat "instances " (default @c.entity "") " = " (default @c.count 0)), ok: (let ((en (array/find @ents (fn e (= @e.name (default @c.entity "")))))) (if (= @en null) false (= (array/len (default @en.instances [])) (default @c.count 0)))) }
+              (if (= @c.kind "composed")
+                { label: (str/concat "composed " (default @c.ref "") " on " (default @c.entity "")), ok: (array/some @trs (fn t (and (= (default @t.ref "") (default @c.ref "")) (= (default @t.linkedEntity "") (default @c.entity ""))))) }
+              (if (= @c.kind "persists")
+                { label: (str/concat "persists " (default @c.action "") " " (default @c.entity "")), ok: (array/some @trs (fn t (array/some (json/nodes @t) (fn n (and (validate/array @n) (let ((l (default (as @n AgentEvalList) []))) (and (= (default (as (array/nth @l 0) string) "") "persist") (= (default (as (array/nth @l 1) string) "") (default @c.action "")) (= (default (as (array/nth @l 2) string) "") (default @c.entity ""))))))))) }
+              (if (= @c.kind "renders")
+                { label: (str/concat "renders " (default @c.pattern "") (if (= (default @c.trait "") "") "" (str/concat " in " (default @c.trait ""))) (if (= (array/len (default @c.fields [])) 0) "" (str/concat " with " (str/join (default @c.fields []) ", ")))), ok: (array/some (array/filter @trs (fn t (or (= (default @c.trait "") "") (= @t.name (default @c.trait ""))))) (fn t (array/some (json/nodes @t) (fn n (and (validate/object @n) (let ((m (default (as @n AgentEvalNode) {}))) (and (= (default (as (object/get @m "type" "") string) "") (default @c.pattern "")) (or (= (array/len (default @c.fields [])) 0) (= (array/map (default (as (object/get @m "fields" null) AgentEvalNodes) []) (fn f (default (as (object/get @f "name" "") string) ""))) (default @c.fields [])))))))))) }
+              (if (= @c.kind "listens")
+                { label: (str/concat (default @c.trait "") " listens to " (default @c.ref "")), ok: (array/some (array/filter @trs (fn t (= @t.name (default @c.trait "")))) (fn t (array/some (default @t.listens []) (fn l (= (str/concat (default @l.source.trait "") "." @l.event) (default @c.ref "")))))) }
+              (if (= @c.kind "page")
+                { label: (str/concat "page " (default @c.path "") (if (= (array/len (default @c.embeds [])) 0) "" (str/concat " embeds " (str/join (default @c.embeds []) ", ")))), ok: (array/some (array/filter @pgs (fn p (or (= (default @c.path "") "") (= (default @p.path "") (default @c.path ""))))) (fn p (or (= (array/len (default @c.embeds [])) 0) (array/some (default @p.traits []) (fn pr (let ((pt (array/find @trs (fn t (= @t.name (default @pr.ref "")))))) (if (= @pt null) false (= (array/filter (array/map (array/filter (json/nodes @pt) (fn n (and (validate/string @n) (str/startsWith (default (as @n string) "") (quote "@trait."))))) (fn n (let ((nm (str/slice (default (as @n string) "") 7)) (et (array/find @trs (fn t (= @t.name (str/slice (default (as @n string) "") 7)))))) (if (= @et null) @nm (if (= (default @et.ref "") "") @nm (default @et.ref "")))))) (fn r (array/includes (default @c.embeds []) @r))) (default @c.embeds []))))))))) }
+                { label: "restored to the start program", ok: (= @prog @entity.originalProgram) }))))))))) })))
+      GRADED -> running
+        (set @entity.verdicts ?verdicts)
+        (let ((ok (and (= @entity.status 200) (array/every ?verdicts (fn v @v.ok)))))
+          (do
+            (set @entity.played (+ @entity.played 1))
+            (set @entity.passed (if @ok (+ @entity.passed 1) @entity.passed))
+            (emit PRINT { text: (str/concat (if @ok "PASS " "FAIL ") @entity.current.id "  valid " (if (= @entity.status 200) "yes" "no") "  checks " (array/count ?verdicts (fn v @v.ok)) "/" (array/len ?verdicts) "  " @entity.seconds " s  " @entity.modelCalls " model calls  " @entity.toolCalls " tool calls  " (+ @entity.promptTokens @entity.completionTokens) " tokens  " @entity.attempts " repair turns  " @entity.code (str/join (array/map (array/filter ?verdicts (fn v (not @v.ok))) (fn v (str/concat "\n    missed: " @v.label))) "") (if (= @entity.status 200) "" (str/concat "\n    agent: " @entity.answer)) "\n") })
+            (emit ROW { row: { runLabel: @config.runLabel, caseId: @entity.current.id, kind: @entity.current.kind, verdict: (if @ok pass fail), valid: (= @entity.status 200), code: @entity.code, checksPassed: (array/count ?verdicts (fn v @v.ok)), checksTotal: (array/len ?verdicts), failedChecks: (array/map (array/filter ?verdicts (fn v (not @v.ok))) (fn v @v.label)), attempts: @entity.attempts, promptTokens: @entity.promptTokens, completionTokens: @entity.completionTokens, modelCalls: @entity.modelCalls, toolCalls: @entity.toolCalls, seconds: @entity.seconds, model: @entity.model, answer: @entity.answer } })))
+      PREP_FAILED -> running
+        (set @entity.played (+ @entity.played 1))
+        (emit PRINT { text: (str/concat "FAIL " @entity.current.id "  the case could not be prepared: " ?error "\n") })
+        (emit ROW { row: { runLabel: @config.runLabel, caseId: @entity.current.id, kind: @entity.current.kind, verdict: fail, valid: false, code: "prepare-failed", checksPassed: 0, checksTotal: (array/len @entity.current.checks), failedChecks: [], attempts: 0, promptTokens: 0, completionTokens: 0, modelCalls: 0, toolCalls: 0, seconds: 0, model: "", answer: (str/concat "prepare failed: " ?error) } })
+      ROW -> running
+        (os/append-file { anchor: "cwd" path: (os/path-join @config.workDir "results.jsonl") } (bytes/from-string (str/concat (json/stringify ?row) "\n")) { emit: { success: ROW_SAVED, failure: ROW_FAILED } })
+      ROW_FAILED -> running
+        (emit PRINT { text: (str/concat "    the result row could not be saved: " ?error "\n") })
+        (set @entity.index (+ @entity.index 1))
+        (emit CASE_NEXT {})
+      ROW_SAVED -> running
+        (set @entity.index (+ @entity.index 1))
+        (emit CASE_NEXT {})
+    }
+
+    state done {
+      PRINT -> done
+        (os/stdout-write (bytes/from-string ?text))
+      INIT -> running
+        (set @entity.index 0)
+        (set @entity.passed 0)
+        (set @entity.played 0)
+        (os/chdir { anchor: "cwd" path: "." } { emit: { success: CWD_SET, failure: CWD_FAILED } })
+    }
+
+    emits {
+      CASE_NEXT
+      PRINT {
+        text : string!
+      }
+      ROW {
+        row : AgentEvalRow!
+      }
+      ASK {
+        prompt : string!
+      }
+      START_TEXT {
+        text : string!
+      }
+      GRADED {
+        verdicts : [AgentEvalVerdict]!
+      }
+      PREP_FAILED {
+        error : string!
+      }
+      START_CHECK -> external {
+        stage : string!
+        argv : [string]!
+      }
+        @description "Internal: validate the unbroken start file at the agent's gate before the case runs."
+        @tier "internal"
+      FIX_REQUESTED -> external {
+        prompt : string!
+        file : string!
+        provider : string!
+        model : string!
+        scope : [string]!
+        maxRepairs : number!
+        create : boolean!
+      }
+        @description "Ask the coding agent to run one case: create a program from the brief, or fix the broken copy, writes scoped to the case's file."
+    }
+
+    listens {
+      AGENT_FINISHED {
+        status : number!
+        body : string!
+        code : string!
+        file : string!
+        provider : string!
+        model : string!
+        attempts : number!
+        maxRepairs : number!
+        promptTokens : number!
+        completionTokens : number!
+        modelCalls : number!
+        toolCalls : number!
+      }
+        @description "The coding agent answered the case."
+      DIR_MADE { }
+      FILE_READY { }
+      START_READ { data : bytes! }
+      AFTER_READ { data : bytes! }
+      BRIEF_READ { data : bytes! }
+      AFTER_FAILED { error : string! }
+      PROGRAM_READ { result : AgentEvalProgram! }
+      PROGRAM_UNREAD { error : string! }
+      ORIGINAL_READ { result : AgentEvalProgram! }
+      ORIGINAL_UNREAD { error : string! }
+      ROW_SAVED { }
+      ROW_FAILED { error : string! }
+      CWD_SET { }
+      CWD_FAILED { error : string! }
+      START_WRITTEN { }
+      StartCheck.CLI_DONE -> START_CHECKED
+      StartCheck.CLI_FAILED -> START_CHECK_FAILED
+      START_CHECKED {
+        stage : string!
+        exitCode : number!
+        signal : number!
+        stdout : string!
+        stdoutBytes : bytes!
+        stderr : string!
+      }
+      START_CHECK_FAILED {
+        stage : string!
+        error : string!
+        code : string!
+      }
+    }
+  }
+
+  trait StartCheck = Cli.traits.CliRunner {
+    config {
+      commands: [{ anchor: { env: "ORB_BIN" } }, "orb"]
+      passEnv: ["PATH", "HOME"]
+    }
+    listens {
+      AgentEvalDriver.START_CHECK -> CLI_RUN
+    }
+  }
+
+  page boot as AgentEvalsStart -> AgentEvalDriver, StartCheck
+}

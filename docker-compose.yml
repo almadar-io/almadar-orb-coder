@@ -1,0 +1,115 @@
+# Orb Coder on your own machine: Orb Coder on http://localhost:3000, its sign-in issuer on http://localhost:3001 (Caddy maps
+# its routes), Postgres for the runs, and (with --profile ollama) a bundled Ollama for the model.
+# The programs each person asks for are written to ./workspace/<their id>/ on this machine.
+# The addresses are fixed: the programs name them (a host name is admitted only when it is public).
+services:
+  coder:
+    image: registry.almadar.io/almadar/orb-coder:edge
+    build: .
+    command: ["orb", "serve", "dist/app.orb", "--no-mock"]
+    init: true
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./workspace:/app/workspace
+      - vectors:/app/data/vectors
+    environment:
+      PORT: "3000"
+      ORB_PUBLIC_ORIGIN: http://localhost:3000
+      CORS_ORIGIN: http://localhost:3000
+      AUTH_PROVIDER: oidc
+      OIDC_ISSUER_URL: http://localhost:3001
+      OIDC_AUDIENCE: coder
+      GOOGLE_CLIENT_ID: none
+      LLM_HOST: ${LLM_HOST:?set LLM_HOST in .env}
+      LMSTUDIO_HOST: ${LMSTUDIO_HOST:-}
+      EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-lmstudio}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-}
+      LMSTUDIO_EMBEDDING_MODEL: ${LMSTUDIO_EMBEDDING_MODEL:-}
+      OPEN_ROUTER_API_KEY: ${OPEN_ROUTER_API_KEY:-}
+      ALMADAR_VECTORS_DIR: /app/data/vectors
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run node scripts/setup.mjs}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      coder-auth:
+        condition: service_started
+    networks:
+      store:
+        ipv4_address: 10.250.80.3
+
+  # The issuer serves this checkout's coder-auth.lolo, which holds the public half of this install's key (setup.mjs writes it).
+  coder-auth:
+    image: registry.almadar.io/almadar/orb-coder:edge
+    working_dir: /app/node_modules/@almadar/orb-coder
+    command: ["orb", "serve", "lolo/coder/organisms/coder-auth.lolo", "--no-mock"]
+    volumes:
+      - ./lolo/coder/organisms/coder-auth.lolo:/app/node_modules/@almadar/orb-coder/lolo/coder/organisms/coder-auth.lolo:ro
+    init: true
+    restart: unless-stopped
+    environment:
+      PORT: "3000"
+      CORS_ORIGIN: http://localhost:3000
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run node scripts/setup.mjs}
+      AUTH_PASSWORD_SALT: ${AUTH_PASSWORD_SALT:?run node scripts/setup.mjs}
+      AUTH_ISSUER_SIGNING_KEY: ${AUTH_ISSUER_SIGNING_KEY:?run node scripts/setup.mjs}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      store:
+        ipv4_address: 10.250.80.4
+
+  issuer:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - "3001:3001"
+    volumes:
+      - ./docker/Caddyfile:/etc/caddy/Caddyfile:ro
+    depends_on:
+      - coder-auth
+    networks:
+      store:
+        ipv4_address: 10.250.80.6
+
+  postgres:
+    image: pgvector/pgvector:pg17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: coder
+      POSTGRES_DB: coder
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run node scripts/setup.mjs}
+    volumes:
+      - pg:/var/lib/postgresql/data
+      - ./docker/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "coder"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      store:
+        ipv4_address: 10.250.80.2
+
+  ollama:
+    image: ollama/ollama
+    profiles: ["ollama"]
+    restart: unless-stopped
+    volumes:
+      - ollama:/root/.ollama
+    networks:
+      store:
+        ipv4_address: 10.250.80.5
+
+networks:
+  store:
+    ipam:
+      config:
+        - subnet: 10.250.80.0/29
+
+volumes:
+  pg:
+  vectors:
+  ollama:

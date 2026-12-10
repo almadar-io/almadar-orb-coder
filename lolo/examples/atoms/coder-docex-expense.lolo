@@ -1,0 +1,114 @@
+app coder-docex-expense [
+  version: "1.0.0",
+  description: "std-orb-docex-expense — an approval flow: four states, a guard on the amount, and a rule the shape of the program enforces."
+]
+orbital ExpenseOrbital {
+  entity Expense [runtime] {
+    id : string!
+    amount : number = 120
+    note : string = ""
+  }
+
+  trait Approval -> Expense [client] {
+    initial: draft
+
+    state draft {
+      INIT -> draft
+        (render-ui main { type: stack, direction: vertical, gap: sm, children: [
+          { type: typography, content: (str/concat "Draft claim: " @entity.amount " EUR"), variant: h4, as: p },
+          { type: stack, direction: horizontal, gap: sm, children: [
+            { type: button, label: "Add 50 EUR", action: RAISE, variant: ghost },
+            { type: button, label: "Submit", action: SUBMIT, variant: primary }
+          ] }
+        ] })
+      RAISE -> draft
+        (emit MOVED { event: "RAISE" })
+        (set @entity.amount (+ @entity.amount 50))
+      SUBMIT -> submitted when (> @entity.amount 0)
+        (emit MOVED { event: "SUBMIT" })
+        (render-ui main { type: stack, direction: vertical, gap: sm, children: [
+          { type: typography, content: (str/concat "Submitted: " @entity.amount " EUR"), variant: h4, as: p },
+          { type: typography, content: "Claims over 500 EUR cannot be approved here.", variant: small, color: muted },
+          { type: stack, direction: horizontal, gap: sm, children: [
+            { type: button, label: "Approve", action: APPROVE, variant: primary },
+            { type: button, label: "Reject", action: REJECT, variant: secondary }
+          ] }
+        ] })
+    }
+
+    state submitted {
+      INIT -> draft
+        (render-ui main { type: stack, direction: vertical, gap: sm, children: [
+          { type: typography, content: (str/concat "Draft claim: " @entity.amount " EUR"), variant: h4, as: p },
+          { type: stack, direction: horizontal, gap: sm, children: [
+            { type: button, label: "Add 50 EUR", action: RAISE, variant: ghost },
+            { type: button, label: "Submit", action: SUBMIT, variant: primary }
+          ] }
+        ] })
+      APPROVE -> approved when (<= @entity.amount 500)
+        (emit MOVED { event: "APPROVE" })
+        (set @entity.note "Approved")
+        (render-ui main { type: stack, direction: vertical, gap: sm, children: [
+          { type: badge, label: "Approved", variant: success },
+          { type: button, label: "New claim", action: NEW_CLAIM, variant: ghost }
+        ] })
+      REJECT -> rejected
+        (emit MOVED { event: "REJECT" })
+        (set @entity.note "Rejected")
+        (render-ui main { type: stack, direction: vertical, gap: sm, children: [
+          { type: badge, label: "Rejected", variant: error },
+          { type: button, label: "Revise", action: REVISE, variant: primary }
+        ] })
+    }
+
+    state approved {
+      INIT -> draft
+        (render-ui main { type: stack, direction: vertical, gap: sm, children: [
+          { type: typography, content: (str/concat "Draft claim: " @entity.amount " EUR"), variant: h4, as: p },
+          { type: stack, direction: horizontal, gap: sm, children: [
+            { type: button, label: "Add 50 EUR", action: RAISE, variant: ghost },
+            { type: button, label: "Submit", action: SUBMIT, variant: primary }
+          ] }
+        ] })
+      NEW_CLAIM -> draft
+        (emit MOVED { event: "NEW_CLAIM" })
+        (set @entity.amount 120)
+        (render-ui main { type: stack, direction: vertical, gap: sm, children: [
+          { type: typography, content: (str/concat "Draft claim: " @entity.amount " EUR"), variant: h4, as: p },
+          { type: stack, direction: horizontal, gap: sm, children: [
+            { type: button, label: "Add 50 EUR", action: RAISE, variant: ghost },
+            { type: button, label: "Submit", action: SUBMIT, variant: primary }
+          ] }
+        ] })
+    }
+
+    state rejected {
+      INIT -> draft
+        (render-ui main { type: stack, direction: vertical, gap: sm, children: [
+          { type: typography, content: (str/concat "Draft claim: " @entity.amount " EUR"), variant: h4, as: p },
+          { type: stack, direction: horizontal, gap: sm, children: [
+            { type: button, label: "Add 50 EUR", action: RAISE, variant: ghost },
+            { type: button, label: "Submit", action: SUBMIT, variant: primary }
+          ] }
+        ] })
+      REVISE -> draft
+        (emit MOVED { event: "REVISE" })
+        (render-ui main { type: stack, direction: vertical, gap: sm, children: [
+          { type: typography, content: (str/concat "Draft claim: " @entity.amount " EUR"), variant: h4, as: p },
+          { type: stack, direction: horizontal, gap: sm, children: [
+            { type: button, label: "Add 50 EUR", action: RAISE, variant: ghost },
+            { type: button, label: "Submit", action: SUBMIT, variant: primary }
+          ] }
+        ] })
+    }
+
+    emits {
+      MOVED -> external {
+        event : string!
+      }
+        @description "Each move names the event it took, so the diagram beside the demo can follow it."
+    }
+  }
+
+  page "/expenses" -> Approval
+}

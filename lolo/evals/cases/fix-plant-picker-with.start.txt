@@ -1,0 +1,47 @@
+app plant-picker [
+  version: "1.0.0",
+  description: "plant-picker — a plant list; clicking a plant shows a notice naming it."
+]
+
+orbital PlantPickerOrbital {
+  uses Browse from "std/behaviors/std-browse"
+
+  entity Plant [persistent: plant_picker_plants, browser] {
+    @create none "A program that holds these rows signs no one in, so any visitor may create them."
+    @read none "This program declares no identity entity, so it has no signed-in viewer to scope reads to: every visitor may read these rows."
+    id : string!
+    name : string!
+    room : string!
+    instances [
+      { id: "P-1", name: "Monstera", room: "Living room" },
+      { id: "P-2", name: "Fiddle leaf fig", room: "Bedroom" },
+      { id: "P-3", name: "Snake plant", room: "Office" }
+    ]
+  }
+
+  trait PlantList = Browse.traits.BrowseItemBrowse -> Plant {
+    config {
+      browseLook: feed
+      bodySearch: false
+      fields: [{ name: name, label: "Plant", variant: h4 }, { name: room, label: "Room", variant: body }]
+    }
+  }
+
+  trait PlantPicked -> Plant [client] {
+    initial: idle
+
+    state idle {
+      PICKED -> idle
+        (notify info (str/concat "Picked " ?name))
+    }
+
+    listens {
+      PlantList.VIEW -> PICKED with { name: ?row.name }
+      PICKED {
+        name : string!
+      }
+    }
+  }
+
+  page "/plants" -> PlantList, PlantPicked
+}

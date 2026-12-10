@@ -1,0 +1,2099 @@
+app coder-coding-agent [
+  version: "1.1.0",
+  inbound: ["cli-agent"],
+  exec: [env ORB_BIN, "orb", "git", "pnpm"],
+  env: ["PATH", "HOME", "ORB_BIN", "ALMADAR_VECTORS_DIR", "EMBEDDING_PROVIDER", "EMBEDDING_API_KEY", "OPENAI_API_KEY", "OPEN_ROUTER_API_KEY", "EMBEDDING_MODEL", "LMSTUDIO_EMBEDDING_MODEL", "LMSTUDIO_HOST"],
+  stdio: [err],
+  fs: { cwd: "**/*.lolo": [read, write], cwd: "**": [meta], cwd: "node_modules/**": [read], "~/.orb/node_modules/**": [read], "~/.almadar/sidecars/**": [read], "~/.almadar/vectors/**": [read, write, remove, create], env ALMADAR_VECTORS_DIR: "**": [read, write, remove, create] },
+  net: { "127.0.0.1:1234": [tcp], "api.anthropic.com:443": [tcp], "api.deepseek.com:443": [tcp], "api.moonshot.ai:443": [tcp], "api.openai.com:443": [tcp], "openrouter.ai:443": [tcp] },
+  description: "studio-coding-agent — the terminal coding agent behind `orb agent [--provider <p>] [--model <m>] -p \"<prompt>\" <file.lolo>`. std-args reads the flags: --scope (repeatable) names the only files the run may write or edit (std-agent-file-tools SCOPE_SET; reads stay open, none given lets every project .lolo file be written); the provider (one of openai, anthropic, deepseek, kimi, openrouter, orbgen, masar, lmstudio) and the model are chosen per run and default to the `provider` and `model` knobs. Each provider has its own std-llm instance and its own chat-wire chain (host, port, tls and credential header are literals, so the net grant names every server); LlmRoute sends the tool loop's and the fix loop's model calls to the instance of the run's provider. std-agent-tool-loop answers the prompt through that instance with coding tools as config: read_file, write_file, search_file, read_lines and edit_file (one exact text found once) on the project's .lolo files (the fs grant is anchored at the directory `orb` runs in and names `**/*.lolo`, the host checks every resolved path against it) and run_command, which asks to run `orb` (the binary ORB_BIN names when it is set, so a run under a dev build asks the same build), `git` or `pnpm`. None of the three tools is fire-and-forget: each answers the loop with TOOL_RESULT (the file text, `written`, or `exit <code>` followed by the output) or TOOL_FAILED (an unreadable file, a refused, denied or failed command), so the model sees every outcome. A command waits in awaitingApproval until the viewer answers RUN_APPROVED or RUN_DENIED, unless `command subcommand` is listed in the `autoApprove` knob (a command outside the `commands` allowlist is refused without asking). Each approved command runs through its own std-cli runner. When the loop replies, the file is read, lowered with program/read and handed to std-agent-fix-loop (`program/validate`, 0 errors and 0 warnings, nothing written); a repair goes back to the loop as the next turn until the program validates or `maxRepairs` runs out. A program that validates answers `valid: <file>` (status 200, exit 0), a run that gives up answers the reason (status 500, exit 1), and a call without a prompt, with a provider outside the list, or without exactly one file answers the usage (status 400, exit 2). The orbgen and masar servers are declared deployment knobs with no default (orbgenHost, orbgenPort, orbgenTls, masarHost, masarPort, masarTls), so a composer that selects either provider sets all three as literals and names host:port in its own net grant; lmstudio is 127.0.0.1:1234, the grant the std composers carry."
+]
+;; @capabilities "terminal coding agent, edit project lolo files, run orb validate, repair a program until it validates, approve a command before it runs, choose the LLM provider and model per run"
+uses Spec from "coder/coder-coding-agent-spec"
+uses ToolLoop from "std/behaviors/std-agent-tool-loop"
+uses Cli from "std/behaviors/std-cli"
+uses Confirm from "std/behaviors/std-confirmation"
+uses Llm from "std/behaviors/std-llm"
+uses Req from "std/behaviors/std-http-request"
+uses Http from "std/behaviors/std-http-client"
+uses Frame from "std/behaviors/std-http-frame"
+uses Args from "std/behaviors/std-args"
+uses Files from "std/behaviors/std-agent-file-tools"
+uses Cv from "std/behaviors/std-catalog-vectors"
+uses Texts from "std/behaviors/std-behavior-texts"
+uses Sources from "std/behaviors/std-vector-sources"
+uses ResolveAtom from "std/behaviors/std-vector-resolve"
+uses Store from "std/behaviors/std-vector-store"
+uses Write from "std/behaviors/std-vector-write"
+uses Quantize from "std/behaviors/std-vector-quantize"
+uses F32 from "std/behaviors/std-f32"
+uses Sig6 from "std/behaviors/std-sig6"
+uses BigCmp from "std/behaviors/std-bigcmp"
+uses Delay from "std/behaviors/std-delay"
+uses OrbTools from "std/behaviors/std-agent-orb-tools"
+uses Lookup from "std/behaviors/std-orb-lookup"
+
+type OrbCommandArgs = { argv : [string]!, cwd : string! }
+type JsonValue = string | number | boolean | [JsonValue] | Map string JsonValue
+type ToolArguments = Map string JsonValue
+type ToolCall = { id : string!, name : string!, arguments : ToolArguments }
+type AgentChatMessage = {
+  role : "user" | "assistant"!
+  content : string!
+}
+type AgentToolKind = "input" | "read" | "invalid"
+type AgentToolCallActivity = {
+  type : "tool_call"!
+  tool : string!
+  kind : AgentToolKind
+  argsText : string!
+  timestamp : instant!
+  isExecuting : boolean
+}
+type AgentToolResultActivity = {
+  type : "tool_result"!
+  tool : string!
+  kind : AgentToolKind
+  success : boolean!
+  detail : string
+  rows : number
+  resultText : string!
+  timestamp : instant!
+}
+type AgentLlmCall = {
+  service : string!
+  provider : string!
+  model : string!
+  systemPrompt : string!
+  userPrompt : string!
+  toolCallsJson : string
+  attempt : number
+  durationMs : number!
+  promptTokens : number
+  completionTokens : number
+  cachedPromptTokens : number
+  costUSD : number
+}
+type AgentLlmResponseActivity = {
+  type : "llm_response"!
+  content : string!
+  llm : AgentLlmCall
+  timestamp : instant!
+}
+type AgentActivity = AgentToolCallActivity | AgentToolResultActivity | AgentLlmResponseActivity
+type AgentWirePart = { headers : Map string string!, text : string?, bytes : bytes? }
+type AgentUsage = {
+  promptTokens : number!
+  completionTokens : number!
+  totalTokens : number!
+  modelCalls : number!
+}
+
+type AgentArgFlag = { name : string!, aliases : [string]!, takesValue : boolean!, repeatable : boolean!, choices : [string] }
+type LlmSchema = { type : string, additionalProperties : boolean, properties : Map string LlmSchema, required : [string], enum : [string], items : LlmSchema }
+type LlmToolDef = { name : string!, description : string!, parameters : LlmSchema! }
+type WantedText = { key : string!, text : string! }
+type KeyedVector = { key : string!, vector : [number]! }
+type StoreEntry = { found : boolean!, dims : number!, scale : number!, record : bytes!, vector : [number]! }
+type SearchRanked = { behavior : string!, importPath : string!, description : string!, score : number! }
+type GateIssue = { code : string!, message : string!, suggestion : string?, line : number? }
+type GateReport = { valid : boolean!, errors : [GateIssue]?, warnings : [GateIssue]? }
+type LlmToolOutcome = { id : string!, tool : string!, kind : "input" | "read" | "invalid"!, success : boolean!, detail : string, rows : number, content : string!, startedAt : instant!, endedAt : instant! }
+
+
+orbital CodingAgentOrbital {
+  config {
+    provider : "openai" | "anthropic" | "deepseek" | "kimi" | "openrouter" | "orbgen" | "masar" | "lmstudio" = openai
+      @label "LLM provider"
+      @tier "policy"
+    orbgenHost : string
+      @label "orbgen host"
+      @tier "infra"
+    orbgenPort : number
+      @label "orbgen port"
+      @tier "infra"
+    orbgenTls : boolean
+      @label "orbgen TLS"
+      @tier "infra"
+    masarHost : string
+      @label "masar host"
+      @tier "infra"
+    masarPort : number
+      @label "masar port"
+      @tier "infra"
+    masarTls : boolean
+      @label "masar TLS"
+      @tier "infra"
+    basePath : string = "/v1"
+      @label "LLM base path"
+      @tier "policy"
+    model : string = "gpt-4o"
+      @label "LLM model"
+      @tier "policy"
+    apiKey : secret = "OPENAI_API_KEY"
+      @label "OpenAI API key (credential name)"
+      @tier "policy"
+    openRouterQuantizations : [string] = []
+      @label "OpenRouter precisions a provider must serve (empty allows any)"
+      @tier "policy"
+    maxSteps : number = 30
+      @label "Model round-trips per turn"
+      @tier "policy"
+    instructions : string = "You change Almadar .lolo programs. The task is in the user's message; work in the file you are given. When the message names one orb validate issue, fix only that issue. Tools: search_file finds text in a file, read_lines reads part of it, edit_file replaces one exact text that appears once, write_file is only for a new or small file. orb_read_behavior reads an installed behavior's source by line range, such as one a `uses` line imports; find_behaviors finds installed behaviors by what they do. run_command runs only `orb validate <file> --deny-warnings`; a warning counts, so the file is done only when that exits 0; `orb reference <topic>` shows a construct's syntax and one example, or a UI pattern's props: use it to look up a construct, a UI pattern's props, or a behavior's knobs and the events it emits before guessing (topics: appheader, orbital, entity, entityfield, trait, state, transition, emit, listen, configfield, eventfield, tick, page, usedecl, the effects render-ui, set, fetch, persist and notify, or a pattern name such as data-list or form-section, or a behavior as its uses line names it, such as std/behaviors/std-browse). Work like this: read the lines the issue points to, read at most 3 chunks, then make the smallest edit that fixes it and run orb validate; validate tells you if it is wrong. If an edit makes validate report more issues, undo it. Change only what the issue is about. Never add a declaration or a setting just to make a check pass. If the real fix is outside this file, make no edit and explain it in your reply. Reply when the issue is fixed or explained; the next issue comes in a new message."
+      @label "Instructions"
+      @description "The system prompt of the agent's tool loop for a run that fixes a program: what it is for and how it works."
+      @tier "policy"
+  }
+
+  entity CodingRun [runtime] {
+    id : string!
+    prompt : string @description "The prompt of the call in flight." = ""
+    file : string @description "The .lolo file the program is written for." = ""
+    provider : string @description "The LLM provider of this run." = ""
+    model : string @description "The model of this run." = ""
+    attempts : number @description "Fix turns used." = 0
+    instructions : string @description "The system prompt this run sends with every turn; empty sends the tool loop's own (the fix instructions)." = ""
+    opened : boolean @description "Whether the run's first model turn has been sent." = false
+    dueWithin : number @description "How many tool calls in a row the run's opening turn may make without writing the file; 0 sets no budget." = 0
+    tried : [string] @description "The validate issues already handed to the model, one per turn, as code: message." = []
+    summary : string @description "The result summary." = ""
+    name : string @description "The command line shown in the approval dialog." = ""
+    pendingCommand : string @description "The command waiting for the viewer's approval." = ""
+    pendingArgs : [string] @description "The arguments of the command waiting for approval." = []
+    callId : string @description "The tool call the loop waits on." = ""
+    creating : boolean @description "The run writes or changes the file (create), rather than only making it validate." = false
+    dueNote : string @description "What the opening turn is told when it reaches its write budget." = ""
+    dueOpen : boolean @description "The turn still owes its first write, so orb reference is refused." = false
+    lookups : number @description "orb reference calls since the last orb validate." = 0
+    cwd : string @description "The directory orb runs in; a relative file is resolved under it." = ""
+    path : string @description "The absolute path of the file, read with what sits beside it." = ""
+    turns : [AgentChatMessage] @description "The current turn's conversation: each turn starts fresh with the prompt and one validate issue." = []
+    scopePaths : [string] @description "The files this run may write or edit; empty lets every project .lolo file be written." = []
+    modelText : boolean @description "Whether the step lines also carry the model's own text." = false
+    maxRepairs : number @description "Fix turns this run may use (--max-repairs, the request, or the knob)." = 2
+    promptTokens : number @description "Prompt tokens over every turn of the run." = 0
+    completionTokens : number @description "Completion tokens over every turn of the run." = 0
+    modelCalls : number @description "Model calls over every turn of the run." = 0
+    toolCalls : number @description "Tool calls over every turn of the run." = 0
+  }
+
+  trait CodingAgent -> CodingRun [optimistic] {
+    config {
+      commandLine : boolean = true
+        @label "Serve the command line"
+        @description "Whether the `cli-agent` hook (AGENT_CALLED, `orb agent`) runs the agent. A composer that serves the agent on the web sets it false: the hook is then a public route, and it answers 404 and starts nothing."
+        @tier "policy"
+      maxRepairs : number = 2
+        @label "Fix turns before giving up"
+        @tier "policy"
+      defaultProvider : string = @config.provider
+        @label "Provider when no flag names one"
+        @tier "policy"
+      defaultModel : string = @config.model
+        @label "Model when no flag names one"
+        @tier "policy"
+      createInstructions : string = "You write Almadar .lolo programs. The user's message is a brief: the request, the file the program goes in (it may not exist yet), the entity, the behaviors to reuse, the UI patterns to use, the checks the result must pass, and an example program written in this language. A program starts with its app header (`app name [ version: \"1.0.0\", description: \"...\" ]`), then its orbital. Copy the example's syntax and adapt it to the request; use only the behaviors and patterns the brief names. Keep the entity and field names the request gives; when a composed behavior's knob names a field your entity does not have, set that knob to your field instead of adding or renaming fields. Write a first version with write_file within your first 3 calls, even if you are unsure; orb validate then gives you one issue at a time. Tools: write_file writes a whole file; edit_file replaces one exact text that appears once; search_file and read_lines read a file; orb_read_behavior reads an installed behavior's source by line range; find_behaviors finds installed behaviors by what they do. run_command runs only `orb validate <file> --deny-warnings`; a warning counts, so the file is done only when that exits 0; `orb reference <topic>` shows a construct's syntax and one example, or a UI pattern's props: use it to look up a construct, a UI pattern's props, or a behavior's knobs and the events it emits before guessing (topics: appheader, orbital, entity, entityfield, trait, state, transition, emit, listen, configfield, eventfield, tick, page, usedecl, the effects render-ui, set, fetch, persist and notify, or a pattern name such as data-list or form-section, or a behavior as its uses line names it, such as std/behaviors/std-browse). When a later message names one orb validate issue, fix only that issue with edit_file. Never add a declaration or a setting just to make a check pass. Reply when the task is done; the next issue comes in a new message."
+        @label "Instructions for --create"
+        @description "The system prompt for a run that writes a new program or adds to one (`orb agent --create`)."
+        @tier "policy"
+      createDueWithin : number = 3
+        @label "Calls before the first write"
+        @description "In a --create run, how many tool calls in a row the opening turn may make without writing the file. At the budget the model is told to write now; a further batch without a write fails the run; a write starts the count again. 0 sets no budget."
+        @tier "policy"
+      createDueNote : string = "You have read enough. Make the change now: write_file for a new file, edit_file to change one that exists, even if you are unsure; orb validate then gives you one issue at a time."
+        @label "Write-now reminder"
+        @description "What the model is told when the opening turn of a --create run reaches its budget without writing the file."
+        @tier "policy"
+      composerModelText : boolean = false
+        @label "Show the model's text to a composer"
+        @description "Whether a run a composer starts (FIX_REQUESTED, as an eval or the router does) prints the model's own text in its step lines, as --model-text does on the command line."
+        @tier "presentation"
+      fixDueWithin : number = 3
+        @label "Calls before a fix's first edit"
+        @tier "policy"
+        @description "How many tool calls a fix run's opening turn may make before its first edit; the budget ends at that edit."
+      fixDueNote : string = "Make the edit the issue names now with edit_file, even if you are unsure; orb validate then tells you if it is wrong."
+        @label "Fix budget note"
+        @tier "policy"
+    }
+    initial: idle
+
+    state idle {
+      INIT -> idle
+      AGENT_CALLED -> idle when (not @config.commandLine)
+        (emit AGENT_ANSWERED { status: 404, body: "this program serves no command line", code: "no-command-line" })
+      AGENT_CALLED -> idle when @config.commandLine
+        (let ((args (json/parse @payload.rawBody OrbCommandArgs)))
+          (if (= @args null)
+            (emit AGENT_ANSWERED { status: 500, body: "Error: the command line could not be read", code: "args-unreadable" })
+            (do (set @entity.cwd (object/get @args "cwd")) (emit AGENT_ARGS_PARSE { stage: "agent", argv: (object/get @args "argv"), flags: [{ name: "provider", aliases: [], takesValue: true, repeatable: false, choices: ["openai", "anthropic", "deepseek", "kimi", "openrouter", "orbgen", "masar", "lmstudio"] }, { name: "model", aliases: [], takesValue: true, repeatable: false }, { name: "prompt", aliases: ["-p"], takesValue: true, repeatable: false }, { name: "scope", aliases: [], takesValue: true, repeatable: true }, { name: "model-text", aliases: [], takesValue: false, repeatable: false }, { name: "create", aliases: [], takesValue: false, repeatable: false }, { name: "max-repairs", aliases: [], takesValue: true, repeatable: false }] }))))
+      ARGS_DONE -> idle when (not (and (= (array/len @payload.errors) 0) (= (array/len @payload.positionals) 1) (!= (default (array/first (default (object/get @payload.flags "prompt") [])) "") "") (array/includes ["openai", "anthropic", "deepseek", "kimi", "openrouter", "orbgen", "masar", "lmstudio"] (default (array/first (default (object/get @payload.flags "provider") [])) @config.defaultProvider))))
+        (emit AGENT_ANSWERED { status: 400, body: "usage: orb agent [--provider <openai|anthropic|deepseek|kimi|openrouter|orbgen|masar|lmstudio>] [--model <name>] [--scope <file>]... [--max-repairs <n>] [--model-text] [--create] -p \"<prompt>\" <file.lolo>", code: "usage" })
+      ARGS_DONE -> idle when (and (= (array/len @payload.errors) 0) (= (array/len @payload.positionals) 1) (!= (default (array/first (default (object/get @payload.flags "prompt") [])) "") "") (array/includes ["openai", "anthropic", "deepseek", "kimi", "openrouter", "orbgen", "masar", "lmstudio"] (default (array/first (default (object/get @payload.flags "provider") [])) @config.defaultProvider)))
+        (set @entity.prompt (default (array/first (default (object/get @payload.flags "prompt") [])) ""))
+        (set @entity.file (default (array/first @payload.positionals) ""))
+        (set @entity.provider (default (array/first (default (object/get @payload.flags "provider") [])) @config.defaultProvider))
+        (set @entity.model (default (array/first (default (object/get @payload.flags "model") [])) @config.defaultModel))
+        (set @entity.scopePaths (default (object/get @payload.flags "scope") []))
+        (set @entity.modelText (array/includes (default (object/get @payload.flags "model-text") []) "true"))
+        (set @entity.instructions (if (array/includes (default (object/get @payload.flags "create") []) "true") @config.createInstructions ""))
+        (set @entity.creating (array/includes (default (object/get @payload.flags "create") []) "true"))
+        (set @entity.dueWithin (if (array/includes (default (object/get @payload.flags "create") []) "true") @config.createDueWithin @config.fixDueWithin))
+        (set @entity.dueNote (if (array/includes (default (object/get @payload.flags "create") []) "true") @config.createDueNote @config.fixDueNote))
+        (set @entity.maxRepairs (if (= (array/len (default (object/get @payload.flags "max-repairs") [])) 0) @config.maxRepairs (default (str/to-number (default (array/first (default (object/get @payload.flags "max-repairs") [])) "")) @config.maxRepairs)))
+        (emit RUN_START {})
+      FIX_REQUESTED -> idle when (not (array/includes ["openai", "anthropic", "deepseek", "kimi", "openrouter", "orbgen", "masar", "lmstudio"] (default ?provider @config.defaultProvider)))
+        (emit AGENT_ANSWERED { status: 400, body: (str/concat "unknown provider: " (default ?provider "")), code: "usage" })
+      FIX_REQUESTED -> idle when (array/includes ["openai", "anthropic", "deepseek", "kimi", "openrouter", "orbgen", "masar", "lmstudio"] (default ?provider @config.defaultProvider))
+        (set @entity.prompt ?prompt)
+        (set @entity.file ?file)
+        (set @entity.provider (default ?provider @config.defaultProvider))
+        (set @entity.model (default ?model @config.defaultModel))
+        (set @entity.scopePaths (default ?scope []))
+        (set @entity.modelText @config.composerModelText)
+        (set @entity.instructions (if (default ?create false) @config.createInstructions (default ?instructions "")))
+        (set @entity.creating (default ?create false))
+        (set @entity.dueWithin (if (default ?create false) @config.createDueWithin @config.fixDueWithin))
+        (set @entity.dueNote (if (default ?create false) @config.createDueNote @config.fixDueNote))
+        (set @entity.maxRepairs (default ?maxRepairs @config.maxRepairs))
+        (os/cwd { emit: { success: CWD_READ, failure: CWD_FAILED } })
+      CWD_READ -> idle
+        (set @entity.cwd ?path)
+        (emit RUN_START {})
+      CWD_FAILED -> idle
+        (emit AGENT_ANSWERED { status: 500, body: (str/concat "could not read the working directory: " (default ?error "")), code: "no-working-directory" })
+      ANSWERED -> idle
+        (emit AGENT_FINISHED { status: ?status, body: ?body, code: ?code, file: @entity.file, provider: @entity.provider, model: @entity.model, attempts: @entity.attempts, maxRepairs: @entity.maxRepairs, promptTokens: @entity.promptTokens, completionTokens: @entity.completionTokens, modelCalls: @entity.modelCalls, toolCalls: @entity.toolCalls })
+      RUN_START -> checking
+        (set @entity.attempts 0)
+        (set @entity.promptTokens 0)
+        (set @entity.completionTokens 0)
+        (set @entity.modelCalls 0)
+        (set @entity.toolCalls 0)
+        (emit RUN_CONFIGURED { provider: @entity.provider, model: @entity.model })
+        (emit SCOPE_SET { paths: @entity.scopePaths })
+        (emit RUN_MODE { create: @entity.creating })
+        (emit WORKDIR_SET { cwd: @entity.cwd })
+        (emit PROGRESS_SET { modelText: @entity.modelText })
+        (set @entity.opened false)
+        (set @entity.tried [])
+        (set @entity.path (if (os/path-is-absolute @entity.file) @entity.file (os/path-join @entity.cwd @entity.file)))
+        (emit RUN_GATE { stage: "gate", argv: ["validate", "--json", @entity.path] })
+    }
+
+    state working {
+      INIT -> working
+      REPLIED -> checking
+        (set @entity.promptTokens (+ @entity.promptTokens (default ?usage.promptTokens 0)))
+        (set @entity.completionTokens (+ @entity.completionTokens (default ?usage.completionTokens 0)))
+        (set @entity.modelCalls (+ @entity.modelCalls (default ?usage.modelCalls 0)))
+        (set @entity.toolCalls (+ @entity.toolCalls (array/len (array/filter (default ?steps []) (fn st (= (object/get @st "type") "tool_call"))))))
+        (set @entity.turns (array/append @entity.turns { role: "assistant", content: (default ?reply "") }))
+        (set @entity.path (if (os/path-is-absolute @entity.file) @entity.file (os/path-join @entity.cwd @entity.file)))
+        (emit RUN_GATE { stage: "gate", argv: ["validate", "--json", @entity.path] })
+      REPLY_FAILED -> idle
+        (set @entity.promptTokens (+ @entity.promptTokens (array/reduce (array/filter (default ?steps []) (fn st (= (object/get @st "type") "llm_response"))) 0 (fn n st (+ @n (let ((r (as @st AgentLlmResponseActivity))) (default @r.llm.promptTokens 0)))))))
+        (set @entity.completionTokens (+ @entity.completionTokens (array/reduce (array/filter (default ?steps []) (fn st (= (object/get @st "type") "llm_response"))) 0 (fn n st (+ @n (let ((r (as @st AgentLlmResponseActivity))) (default @r.llm.completionTokens 0)))))))
+        (set @entity.modelCalls (+ @entity.modelCalls (array/len (array/filter (default ?steps []) (fn st (= (object/get @st "type") "llm_response"))))))
+        (set @entity.toolCalls (+ @entity.toolCalls (array/len (array/filter (default ?steps []) (fn st (= (object/get @st "type") "tool_call"))))))
+        (emit AGENT_ANSWERED { status: 500, body: (if (= (default ?code "") "due-missed") (str/concat "the agent stopped: more than " @entity.dueWithin " calls in a row without writing or editing the file") (str/concat "the agent failed: " @payload.error)), code: (if (= (default ?code "") "") "agent-failed" ?code) })
+    }
+
+    state checking {
+      INIT -> checking
+      GATE_DONE -> idle when (let ((g (json/parse @payload.stdout GateReport))) (and (!= @g null) (and @g.valid (= (array/len (array/concat (default @g.errors []) (default @g.warnings []))) 0)) @entity.opened))
+        (set @entity.summary (str/concat "valid: " @entity.file))
+        (emit AGENT_ANSWERED { status: 200, body: @entity.summary, code: "valid" })
+      GATE_DONE -> working when (let ((g (json/parse @payload.stdout GateReport))) (and (!= @g null) (and @g.valid (= (array/len (array/concat (default @g.errors []) (default @g.warnings []))) 0)) (not @entity.opened)))
+        (set @entity.opened true)
+        (set @entity.turns [{ role: "user", content: (str/concat @entity.prompt "\n\nThe program lives in " @entity.file ".") }])
+        (emit CONVERSE { messages: @entity.turns, instructions: @entity.instructions, dueWithin: @entity.dueWithin, dueNote: @entity.dueNote, dueOnce: true })
+      GATE_DONE -> working when (let ((g (json/parse @payload.stdout GateReport))) (and (!= @g null) (not (and @g.valid (= (array/len (array/concat (default @g.errors []) (default @g.warnings []))) 0))) (or (not @entity.opened) (< @entity.attempts @entity.maxRepairs))))
+        (set @entity.attempts (if @entity.opened (+ @entity.attempts 1) @entity.attempts))
+        (set @entity.opened true)
+        (let ((g (json/parse @payload.stdout GateReport))) (let ((i (let ((all (array/concat (default @g.errors []) (default @g.warnings [])))) (default (array/first (array/filter @all (fn i (not (array/includes @entity.tried (str/concat @i.code ": " @i.message)))))) (array/first @all)))))
+          (do (set @entity.tried (array/append @entity.tried (str/concat @i.code ": " @i.message)))
+          (set @entity.turns [{ role: "user", content: (if (and @entity.creating (= @entity.attempts 0) (= @i.code "FILE_READ_ERROR")) (str/concat @entity.prompt "\n\n" @entity.file " does not exist yet: write it with write_file.") (str/concat @entity.prompt "\n\nThe program lives in " @entity.file ". orb validate reports this issue; fix only this one:\n" (str/concat (if (= @i.line null) "" (str/concat "line " @i.line " ")) @i.code ": " @i.message (if (= @i.suggestion null) "" (str/concat "\n  suggestion: " @i.suggestion))))) }]))))
+        (emit CONVERSE { messages: @entity.turns, instructions: @entity.instructions, dueWithin: (if (= @entity.attempts 0) @entity.dueWithin 0), dueNote: @entity.dueNote, dueOnce: true })
+      GATE_DONE -> idle when (let ((g (json/parse @payload.stdout GateReport))) (and (!= @g null) (not (and @g.valid (= (array/len (array/concat (default @g.errors []) (default @g.warnings []))) 0))) @entity.opened (>= @entity.attempts @entity.maxRepairs)))
+        (let ((g (json/parse @payload.stdout GateReport))) (emit AGENT_ANSWERED { status: 500, body: (str/concat "did not validate after " @entity.attempts " repair turns:\n" (str/concat "orb validate " @entity.file " reports:\n" (str/join (array/map (array/concat (default @g.errors []) (default @g.warnings [])) (fn i (str/concat (if (= @i.line null) "" (str/concat "line " @i.line " ")) @i.code ": " @i.message (if (= @i.suggestion null) "" (str/concat "\n  suggestion: " @i.suggestion))))) "\n"))) , code: "repairs-exhausted" }))
+      GATE_DONE -> idle when (= (json/parse @payload.stdout GateReport) null)
+        (emit AGENT_ANSWERED { status: 500, body: (str/concat "orb validate gave no report: " @payload.stderr), code: "gate-no-report" })
+      GATE_FAILED -> idle
+        (emit AGENT_ANSWERED { status: 500, body: (str/concat "could not run orb validate: " @payload.error), code: "gate-failed" })
+    }
+
+    emits {
+      AGENT_ANSWERED -> internal {
+        status : number!
+        body : string!
+        code : string!
+      }
+        @description "Internal: the command's answer, which the cli hook prints."
+        @tier "internal"
+      AGENT_FINISHED -> external {
+        status : number!
+        body : string!
+        code : string!
+        file : string!
+        provider : string!
+        model : string!
+        attempts : number!
+        maxRepairs : number!
+        promptTokens : number!
+        completionTokens : number!
+        modelCalls : number!
+        toolCalls : number!
+      }
+        @description "A run ended: its answer and figures (fix turns, tokens, model and tool calls), for a page or an eval to show or record."
+      RUN_START -> internal { }
+        @description "Internal: the run is configured (from the command line or a fix request); start the first turn."
+        @tier "internal"
+      CWD_READ -> internal {
+        path : string!
+      }
+        @description "Internal: the os/cwd answer."
+        @tier "internal"
+      CWD_FAILED -> internal {
+        error : string
+      }
+        @description "Internal: the working directory could not be read."
+        @tier "internal"
+      AGENT_ARGS_PARSE -> external {
+        stage : string!
+        argv : [string]!
+        flags : [AgentArgFlag]!
+      }
+        @description "Internal: parse the words after the verb."
+        @tier "internal"
+      RUN_CONFIGURED -> external {
+        provider : string!
+        model : string!
+      }
+        @description "The provider and model this run uses, chosen by the flags or the knobs."
+        @tier "internal"
+      WORKDIR_SET -> external {
+        cwd : string!
+      }
+        @description "The directory this run works in, for the tools that look behaviors up."
+        @tier "internal"
+      RUN_MODE -> external {
+        create : boolean!
+      }
+        @description "Internal: whether the run is a create, for the command tools."
+        @tier "internal"
+      SCOPE_SET -> external {
+        paths : [string]!
+      }
+        @description "The files this run may write or edit (the --scope flags); empty lets every project .lolo file be written."
+        @tier "internal"
+      PROGRESS_SET -> external {
+        modelText : boolean!
+      }
+        @description "Whether the live step lines on stderr also carry the model's own text (the --model-text flag)."
+        @tier "internal"
+      CONVERSE -> external {
+        messages : [AgentChatMessage]!
+        instructions : string!
+        dueWithin : number!
+        dueNote : string!
+        dueOnce : boolean!
+      }
+        @description "Ask the tool loop to work on the prompt."
+        @tier "internal"
+      RUN_GATE -> external {
+        stage : string!
+        argv : [string]!
+      }
+        @description "Run `orb validate --json` on the file after every reply: the one gate, the same report the model would see running it."
+        @tier "internal"
+    }
+
+    listens {
+      AGENT_CALLED -> inbound "cli-agent" answers AGENT_ANSWERED {
+        headers : Map string string
+        rawBody : string!
+      }
+        @description "Run `orb agent [--provider <p>] [--model <m>] -p \"<prompt>\" <file.lolo>`: the tool loop edits the file until it validates."
+        @synonyms "orb agent, coding agent, edit a program from a prompt, repair a program"
+      FIX_REQUESTED -> input {
+        prompt : string!
+        file : string!
+        provider : string?
+        model : string?
+        scope : [string]?
+        maxRepairs : number?
+        instructions : string?
+        create : boolean?
+      }
+        @description "Run the agent on one .lolo file from a composer (a page or an eval) instead of the command line: same tools, gate and answer, the file resolved under the working directory, which the composer sets first (os/chdir; a program run by `orb run` starts with none). `create: true` runs it as the creator (createInstructions and the createDueWithin budget, as `--create`)."
+        @synonyms "fix this file, run the coding agent, repair a program"
+      CodingAgent.AGENT_ANSWERED -> ANSWERED
+      ANSWERED {
+        status : number!
+        body : string!
+        code : string!
+      }
+      ArgsCli.ARGS_PARSED -> ARGS_DONE
+      AgentTools.ASSISTANT_REPLIED -> REPLIED
+      AgentTools.ASSISTANT_REPLY_FAILED -> REPLY_FAILED
+      GateRunner.CLI_DONE -> GATE_DONE
+      GateRunner.CLI_FAILED -> GATE_FAILED
+      ARGS_DONE {
+        stage : string!
+        flags : Map string [string]!
+        positionals : [string]!
+        errors : [string]!
+        words : [string]!
+      }
+      REPLIED {
+        reply : string
+        steps : [AgentActivity]
+        usage : AgentUsage
+      }
+      REPLY_FAILED {
+        error : string!
+        code : string
+        steps : [AgentActivity]
+      }
+      GATE_DONE {
+        stage : string!
+        exitCode : number!
+        signal : number!
+        stdout : string!
+        stdoutBytes : bytes!
+        stderr : string!
+      }
+      GATE_FAILED {
+        stage : string!
+        error : string!
+        code : string!
+      }
+    }
+  }
+
+  trait ArgsCli = Args.traits.ArgsParser {
+    listens {
+      CodingAgent.AGENT_ARGS_PARSE -> ARGS_PARSE
+    }
+  }
+
+  trait AgentFileTools = Files.traits.AgentFileTools {
+    config {
+      rootDir: ""
+      maxReadChars: 100000
+    }
+    listens {
+      *.TOOL_PENDING -> TOOL_PENDING
+      PdfText.PDF_TEXT -> PDF_TEXT
+      PdfText.PDF_NO_TEXT -> PDF_NO_TEXT
+      PdfText.PDF_FAILED -> PDF_FAILED
+      CodingAgent.SCOPE_SET -> SCOPE_SET
+    }
+  }
+
+  trait PdfText = Files.traits.PdfText {
+  }
+
+  trait PdfCli = Files.traits.PdfCli {
+  }
+
+  trait CodingTools -> CodingRun [optimistic] {
+    config {
+      commands : [string] = ["orb", "git", "pnpm"]
+        @label "Commands the agent may ask to run"
+        @tier "policy"
+      autoApprove : [string] = []
+        @label "Commands that run without asking"
+        @tier "policy"
+        @description "Entries are `command subcommand`, for example `orb validate`; a listed command runs without the viewer's approval."
+      lookupsPerValidate : number = 2
+        @label "Lookups between validates"
+        @tier "policy"
+        @description "How many orb reference calls may follow one orb validate; the next is refused until the agent validates again."
+      unlisted : "ask" | "refuse" = ask
+        @label "Allowed commands not in autoApprove"
+        @tier "policy"
+        @description "ask: wait for the viewer's approval; refuse: answer the tool call as refused, for a run with no viewer."
+    }
+    initial: ready
+
+    state ready {
+      INIT -> ready
+      TOOL_PENDING -> ready
+        (set @entity.callId @payload.callId)
+        (set @entity.dueOpen (default ?dueOpen false))
+      RUN_MODE -> ready
+        (set @entity.creating ?create)
+      FIND_BEHAVIORS -> ready when (and (not @entity.dueOpen) (>= @entity.lookups @config.lookupsPerValidate))
+        (emit TOOL_FAILED { callId: @entity.callId, error: "refused: run orb validate and fix the issue it names before looking up more" })
+      FIND_BEHAVIORS -> ready when (or @entity.dueOpen (< @entity.lookups @config.lookupsPerValidate))
+        (set @entity.lookups (if @entity.dueOpen @entity.lookups (+ @entity.lookups 1)))
+        (emit LOOKUP_FIND { query: ?query })
+      ORB_READ_BEHAVIOR -> ready when (and (not @entity.dueOpen) (>= @entity.lookups @config.lookupsPerValidate))
+        (emit TOOL_FAILED { callId: @entity.callId, error: "refused: run orb validate and fix the issue it names before looking up more" })
+      ORB_READ_BEHAVIOR -> ready when (or @entity.dueOpen (< @entity.lookups @config.lookupsPerValidate))
+        (set @entity.lookups (if @entity.dueOpen @entity.lookups (+ @entity.lookups 1)))
+        (emit LOOKUP_READ { spec: ?spec, from: ?from, to: ?to })
+      RUN_REQUESTED -> ready when (and (= @payload.command "orb") (= (default (array/first @payload.args) "") "reference") @entity.dueOpen @entity.creating)
+        (emit TOOL_FAILED { callId: @entity.callId, error: "refused: write the file first with write_file; then look up only what orb validate names" })
+      RUN_REQUESTED -> ready when (and (= @payload.command "orb") (= (default (array/first @payload.args) "") "reference") (not @entity.dueOpen) (>= @entity.lookups @config.lookupsPerValidate))
+        (emit TOOL_FAILED { callId: @entity.callId, error: "refused: run orb validate and fix the issue it names before looking up more" })
+      RUN_REQUESTED -> running when (and (= @payload.command "orb") (not (and (= (default (array/first @payload.args) "") "reference") @entity.dueOpen @entity.creating)) (not (and (= (default (array/first @payload.args) "") "reference") (>= @entity.lookups @config.lookupsPerValidate))) (array/includes @config.commands @payload.command) (array/includes @config.autoApprove (str/concat @payload.command " " (default (array/first @payload.args) ""))))
+        (emit RUN_ORB { stage: "run", argv: @payload.args })
+        (set @entity.lookups (if (= (default (array/first @payload.args) "") "validate") 0 (if (= (default (array/first @payload.args) "") "reference") (+ @entity.lookups 1) @entity.lookups)))
+      RUN_REQUESTED -> running when (and (= @payload.command "git") (array/includes @config.commands @payload.command) (array/includes @config.autoApprove (str/concat @payload.command " " (default (array/first @payload.args) ""))))
+        (emit RUN_GIT { stage: "run", argv: @payload.args })
+      RUN_REQUESTED -> running when (and (= @payload.command "pnpm") (array/includes @config.commands @payload.command) (array/includes @config.autoApprove (str/concat @payload.command " " (default (array/first @payload.args) ""))))
+        (emit RUN_PNPM { stage: "run", argv: @payload.args })
+      RUN_REQUESTED -> ready when (and (= @config.unlisted "refuse") (array/includes @config.commands @payload.command) (not (array/includes @config.autoApprove (str/concat @payload.command " " (default (array/first @payload.args) "")))))
+        (emit TOOL_FAILED { callId: @entity.callId, error: (str/concat "refused: `" @payload.command " " (default (array/first @payload.args) "") "` does not run unattended; allowed: " (str/join @config.autoApprove ", ")) })
+      RUN_REQUESTED -> awaitingApproval when (and (= @config.unlisted "ask") (array/includes @config.commands @payload.command) (not (array/includes @config.autoApprove (str/concat @payload.command " " (default (array/first @payload.args) "")))))
+        (set @entity.pendingCommand @payload.command)
+        (set @entity.pendingArgs @payload.args)
+        (set @entity.name (str/concat @payload.command " " (str/join @payload.args " ")))
+        (emit REQUEST { id: "run", row: { id: "run", name: (str/concat @payload.command " " (str/join @payload.args " ")) } })
+      RUN_REQUESTED -> ready when (not (array/includes @config.commands @payload.command))
+        (emit TOOL_FAILED { callId: @entity.callId, error: (str/concat "refused: " @payload.command " is not an allowed command") })
+    }
+
+    state awaitingApproval {
+      INIT -> awaitingApproval
+      RUN_APPROVED -> running when (= @entity.pendingCommand "orb")
+        (emit RUN_ORB { stage: "run", argv: @entity.pendingArgs })
+      RUN_APPROVED -> running when (= @entity.pendingCommand "git")
+        (emit RUN_GIT { stage: "run", argv: @entity.pendingArgs })
+      RUN_APPROVED -> running when (= @entity.pendingCommand "pnpm")
+        (emit RUN_PNPM { stage: "run", argv: @entity.pendingArgs })
+      RUN_DENIED -> ready
+        (emit TOOL_FAILED { callId: @entity.callId, error: (str/concat "denied: the viewer refused " @entity.pendingCommand) })
+    }
+
+    state running {
+      INIT -> running
+      RUN_FINISHED -> ready
+        (emit TOOL_RESULT { callId: @entity.callId, result: (str/concat "exit " @payload.exitCode "\n" @payload.stdout @payload.stderr) })
+      RUN_FAILED -> ready
+        (emit TOOL_FAILED { callId: @entity.callId, error: (str/concat "failed: " (default @payload.error "")) })
+    }
+
+    emits {
+      REQUEST -> external {
+        id : string!
+        row : CodingRun
+      }
+        @description "Ask std-confirmation to show the pending command for approval."
+        @tier "internal"
+      TOOL_RESULT -> external {
+        callId : string!
+        result : string!
+      }
+        @description "A tool's outcome, which std-agent-tool-loop hands back to the model."
+        @tier "internal"
+      TOOL_FAILED -> external {
+        callId : string!
+        error : string!
+      }
+        @description "A tool failed or was refused; std-agent-tool-loop hands the reason back to the model."
+        @tier "internal"
+      RUN_ORB -> external {
+        stage : string!
+        argv : [string]!
+      }
+        @description "Internal: run the approved orb command."
+        @tier "internal"
+      RUN_GIT -> external {
+        stage : string!
+        argv : [string]!
+      }
+        @description "Internal: run the approved git command."
+        @tier "internal"
+      RUN_PNPM -> external {
+        stage : string!
+        argv : [string]!
+      }
+        @description "Internal: run the approved pnpm command."
+        @tier "internal"
+      LOOKUP_FIND -> external {
+        query : string!
+      }
+        @description "Internal: a catalog search within the lookup budget, for BehaviorSearch."
+        @tier "internal"
+      LOOKUP_READ -> external {
+        spec : string!
+        from : number?
+        to : number?
+      }
+        @description "Internal: a behavior read within the lookup budget, for ReadBehavior."
+        @tier "internal"
+    }
+
+    listens {
+      RUN_REQUESTED -> input {
+        command : string!
+        args : [string]!
+      }
+        @description "Ask to run an allowlisted command; it runs only after the viewer approves, unless it is in autoApprove."
+        @synonyms "run command, orb validate, git status, pnpm"
+      FIND_BEHAVIORS -> input {
+        query : string!
+      }
+        @description "Find installed behaviors by what they do: the best few by meaning, each with its score and description."
+        @synonyms "find behaviors, search behaviors, which behavior does this"
+      ORB_READ_BEHAVIOR -> input {
+        spec : string! @description "The behavior, for example std/behaviors/std-delay"
+        from : number? @description "First line to read (counted from 1)"
+        to : number? @description "Last line to read (included)"
+      }
+        @description "Give a behavior's .lolo source to read as a worked example; with from and to, only those lines, numbered."
+        @synonyms "read behavior, source, example"
+      AgentTools.TOOL_PENDING -> TOOL_PENDING
+      CodingAgent.RUN_MODE -> RUN_MODE
+      ApprovalConfirm.CONFIRM -> RUN_APPROVED
+      ApprovalConfirm.CANCEL -> RUN_DENIED
+      TOOL_PENDING {
+        callId : string!
+        tool : string!
+        dueOpen : boolean
+      }
+      RUN_MODE {
+        create : boolean!
+      }
+      RUN_APPROVED {
+        id : string
+      }
+      RUN_DENIED
+      OrbRunner.CLI_DONE -> RUN_FINISHED
+      GitRunner.CLI_DONE -> RUN_FINISHED
+      PnpmRunner.CLI_DONE -> RUN_FINISHED
+      OrbRunner.CLI_FAILED -> RUN_FAILED
+      GitRunner.CLI_FAILED -> RUN_FAILED
+      PnpmRunner.CLI_FAILED -> RUN_FAILED
+      RUN_FINISHED {
+        stage : string!
+        exitCode : number!
+        signal : number!
+        stdout : string!
+        stdoutBytes : bytes!
+        stderr : string!
+      }
+      RUN_FAILED {
+        stage : string!
+        error : string!
+        code : string!
+      }
+    }
+  }
+
+  trait ApprovalConfirm = Confirm.traits.ConfirmActionConfirmation -> CodingRun [optimistic] {
+    config {
+      title: "Run this command?"
+      alertMessage: "The coding agent asks to run:"
+      confirmLabel: Approve
+    }
+    listens {
+      CodingTools.REQUEST -> REQUEST
+    }
+  }
+
+  entity CodingProgress [runtime] {
+    id : string!
+    modelText : boolean @description "Whether step lines also carry the model's own text (--model-text)." = false
+  }
+
+  trait AgentProgress -> CodingProgress {
+    initial: ready
+
+    state ready {
+      INIT -> ready
+      PROGRESS_SET -> ready
+        (set @entity.modelText ?modelText)
+      STEP -> ready when (= ?activity.type "tool_call")
+        (os/stderr-write (bytes/from-string (str/concat "→ " (default ?activity.tool "") " " (str/join (str/split (default ?activity.argsText "") "\n") "\\n") "\n")))
+      STEP -> ready when (and (= ?activity.type "tool_result") (default ?activity.success false))
+        (os/stderr-write (bytes/from-string (str/concat "← " (default ?activity.tool "") " ok: " (str/join (str/split (default ?activity.resultText "") "\n") "\\n") "\n")))
+      STEP -> ready when (and (= ?activity.type "tool_result") (not (default ?activity.success false)))
+        (os/stderr-write (bytes/from-string (str/concat "← " (default ?activity.tool "") " failed: " (str/join (str/split (default ?activity.detail (default ?activity.resultText "")) "\n") "\\n") "\n")))
+      STEP -> ready when (= ?activity.type "llm_response")
+        (os/stderr-write (bytes/from-string (str/concat "· model " (default ?activity.llm.model "") " " (/ (default ?activity.llm.durationMs 0) 1000) "s " (default ?activity.llm.promptTokens 0) "+" (default ?activity.llm.completionTokens 0) " tokens\n" (if (and @entity.modelText (!= (default ?activity.content "") "")) (str/concat "✎ " (str/join (str/split (default ?activity.content "") "\n") "\\n") "\n") ""))))
+    }
+
+    listens {
+      CodingAgent.PROGRESS_SET -> PROGRESS_SET
+      AgentTools.ASSISTANT_STEP -> STEP
+      PROGRESS_SET {
+        modelText : boolean!
+      }
+      STEP {
+        activity : AgentActivity!
+      }
+        @description "One step the tool loop just took, written as exactly one line on stderr (a newline inside it is written as \\n), its first character naming the kind: → a tool call with its arguments, ← its result whole, · a model call with its model, seconds and tokens, ✎ the model's own text (only with --model-text)."
+    }
+  }
+
+  trait AgentTools = ToolLoop.traits.AgentToolLoop {
+    config {
+      quiet: false
+      maxSteps: @config.maxSteps
+      instructions: @config.instructions
+      tools: [
+        { roles: ["member"], event: "AgentFileTools.READ_FILE", payload: [{ name: "path", type: "string", required: true, description: "A .lolo file under the project." }] },
+        { roles: ["member"], event: "AgentFileTools.WRITE_FILE", due: true, payload: [{ name: "path", type: "string", required: true, description: "A .lolo file under the project." }, { name: "content", type: "string", required: true, description: "The whole new file." }] },
+        { roles: ["member"], event: "AgentFileTools.SEARCH_FILE", payload: [{ name: "path", type: "string", required: true, description: "A .lolo file under the project." }, { name: "text", type: "string", required: true, description: "The exact text to look for; every line holding it is answered with its line number." }] },
+        { roles: ["member"], event: "AgentFileTools.READ_LINES", payload: [{ name: "path", type: "string", required: true, description: "A .lolo file under the project." }, { name: "from", type: "number", required: true, description: "The first line, counted from 1." }, { name: "to", type: "number", required: true, description: "The last line, included." }] },
+        { roles: ["member"], event: "AgentFileTools.EDIT_FILE", due: true, payload: [{ name: "path", type: "string", required: true, description: "A .lolo file under the project." }, { name: "oldText", type: "string", required: true, description: "The exact text to replace, copied from the file with enough surrounding lines that it is found exactly once." }, { name: "newText", type: "string", required: true, description: "The text to put in its place." }] },
+        { roles: ["member"], event: "CodingTools.ORB_READ_BEHAVIOR", payload: [{ name: "spec", type: "string", required: true, description: "The behavior, for example almadar-behaviors/studio-chrome or std/behaviors/std-delay." }, { name: "from", type: "number", required: true, description: "First line to read, counted from 1." }, { name: "to", type: "number", required: true, description: "Last line to read; the answer starts with the file's line count, so read about 120 lines at a time." }] },
+        { roles: ["member"], event: "CodingTools.FIND_BEHAVIORS", payload: [{ name: "query", type: "string", required: true, description: "What the behavior should do, in plain words." }] },
+        { roles: ["member"], event: "CodingTools.RUN_REQUESTED", payload: [{ name: "command", type: "string", required: true, values: ["orb", "git", "pnpm"] }, { name: "args", type: "[string]", required: true, description: "The arguments, for example [\"validate\", \"app.lolo\"]." }] }
+      ]
+    }
+    listens {
+      CodingAgent.CONVERSE -> CONVERSE
+      LlmOpenAi.LLM_TOOLS_REQUESTED -> ToolsRequested
+      LlmAnthropic.LLM_TOOLS_REQUESTED -> ToolsRequested
+      LlmDeepSeek.LLM_TOOLS_REQUESTED -> ToolsRequested
+      LlmKimi.LLM_TOOLS_REQUESTED -> ToolsRequested
+      LlmOpenRouter.LLM_TOOLS_REQUESTED -> ToolsRequested
+      LlmLmStudio.LLM_TOOLS_REQUESTED -> ToolsRequested
+      LlmOrbGen.LLM_TOOLS_REQUESTED -> ToolsRequested
+      LlmMasar.LLM_TOOLS_REQUESTED -> ToolsRequested
+      LlmOpenAi.LLM_TOOLS_STEP -> ToolsStep
+      LlmAnthropic.LLM_TOOLS_STEP -> ToolsStep
+      LlmDeepSeek.LLM_TOOLS_STEP -> ToolsStep
+      LlmKimi.LLM_TOOLS_STEP -> ToolsStep
+      LlmOpenRouter.LLM_TOOLS_STEP -> ToolsStep
+      LlmLmStudio.LLM_TOOLS_STEP -> ToolsStep
+      LlmOrbGen.LLM_TOOLS_STEP -> ToolsStep
+      LlmMasar.LLM_TOOLS_STEP -> ToolsStep
+      LlmOpenAi.LLM_CALL_TOOLS_RESULT -> ToolsReplied
+      LlmAnthropic.LLM_CALL_TOOLS_RESULT -> ToolsReplied
+      LlmDeepSeek.LLM_CALL_TOOLS_RESULT -> ToolsReplied
+      LlmKimi.LLM_CALL_TOOLS_RESULT -> ToolsReplied
+      LlmOpenRouter.LLM_CALL_TOOLS_RESULT -> ToolsReplied
+      LlmLmStudio.LLM_CALL_TOOLS_RESULT -> ToolsReplied
+      LlmOrbGen.LLM_CALL_TOOLS_RESULT -> ToolsReplied
+      LlmMasar.LLM_CALL_TOOLS_RESULT -> ToolsReplied
+      LlmOpenAi.LLM_FAILED -> ToolsFailed
+      LlmAnthropic.LLM_FAILED -> ToolsFailed
+      LlmDeepSeek.LLM_FAILED -> ToolsFailed
+      LlmKimi.LLM_FAILED -> ToolsFailed
+      LlmOpenRouter.LLM_FAILED -> ToolsFailed
+      LlmLmStudio.LLM_FAILED -> ToolsFailed
+      LlmOrbGen.LLM_FAILED -> ToolsFailed
+      LlmMasar.LLM_FAILED -> ToolsFailed
+      LlmOpenAi.LLM_CANCELLED -> ToolsCancelled
+      LlmAnthropic.LLM_CANCELLED -> ToolsCancelled
+      LlmDeepSeek.LLM_CANCELLED -> ToolsCancelled
+      LlmKimi.LLM_CANCELLED -> ToolsCancelled
+      LlmOpenRouter.LLM_CANCELLED -> ToolsCancelled
+      LlmLmStudio.LLM_CANCELLED -> ToolsCancelled
+      LlmOrbGen.LLM_CANCELLED -> ToolsCancelled
+      LlmMasar.LLM_CANCELLED -> ToolsCancelled
+      CodingTools.TOOL_RESULT -> TOOL_RESULT
+      CodingTools.TOOL_FAILED -> TOOL_FAILED
+      BehaviorSearch.TOOL_RESULT -> TOOL_RESULT
+      BehaviorSearch.TOOL_FAILED -> TOOL_FAILED
+      ReadBehavior.TOOL_RESULT -> TOOL_RESULT
+      ReadBehavior.TOOL_FAILED -> TOOL_FAILED
+      AgentFileTools.TOOL_RESULT -> TOOL_RESULT
+      AgentFileTools.TOOL_FAILED -> TOOL_FAILED
+      ToolsRequested {
+        session : string!
+        calls : [ToolCall]!
+      }
+      ToolsStep {
+        activity : AgentActivity!
+      }
+      ToolsReplied {
+        reply : string!
+        steps : [AgentActivity]!
+        usage : AgentUsage!
+      }
+      ToolsFailed {
+        code : string
+        message : string!
+      }
+      ToolsCancelled {
+        key : string!
+      }
+    }
+  }
+
+  trait LlmOpenAi = Llm.traits.LlmClient {
+    events {
+      LLM_CALL_TOOLS: LLM_CALL_TOOLS_OPEN_AI
+      LLM_TOOLS_ANSWERED: LLM_TOOLS_ANSWERED_OPEN_AI
+      LLM_CANCEL: LLM_CANCEL_OPEN_AI
+      LLM_GENERATE: LLM_GENERATE_OPEN_AI
+      LLM_EMBED_RESULT: LLM_EMBED_RESULT_OPEN_AI
+    }
+    config {
+      provider: openai
+      basePath: @config.basePath
+      model: @config.model
+    }
+    listens {
+      OpenAiRequest.HTTP_RESULT -> LLM_CHAT_WIRE_RESULT
+      OpenAiRequest.HTTP_REQUEST_FAILED -> LLM_CHAT_WIRE_FAILED
+      OpenAiRequest.HTTP_REQUEST_REFUSED -> LLM_CHAT_WIRE_REFUSED
+      OpenAiHttp.HTTP_STREAM_EVENT -> LLM_CHAT_WIRE_STREAM
+      LlmRoute.LLM_CALL_TOOLS_OPEN_AI -> LLM_CALL_TOOLS_OPEN_AI
+      LlmRoute.LLM_TOOLS_ANSWERED_OPEN_AI -> LLM_TOOLS_ANSWERED_OPEN_AI
+      LlmRoute.LLM_CANCEL_OPEN_AI -> LLM_CANCEL_OPEN_AI
+      LlmRoute.LLM_GENERATE_OPEN_AI -> LLM_GENERATE_OPEN_AI
+    }
+  }
+
+  trait LlmAnthropic = Llm.traits.LlmClient {
+    events {
+      LLM_CALL_TOOLS: LLM_CALL_TOOLS_ANTHROPIC
+      LLM_TOOLS_ANSWERED: LLM_TOOLS_ANSWERED_ANTHROPIC
+      LLM_CANCEL: LLM_CANCEL_ANTHROPIC
+      LLM_GENERATE: LLM_GENERATE_ANTHROPIC
+      LLM_EMBED_RESULT: LLM_EMBED_RESULT_ANTHROPIC
+    }
+    config {
+      provider: anthropic
+      basePath: @config.basePath
+      model: @config.model
+    }
+    listens {
+      AnthropicRequest.HTTP_RESULT -> LLM_CHAT_WIRE_RESULT
+      AnthropicRequest.HTTP_REQUEST_FAILED -> LLM_CHAT_WIRE_FAILED
+      AnthropicRequest.HTTP_REQUEST_REFUSED -> LLM_CHAT_WIRE_REFUSED
+      AnthropicHttp.HTTP_STREAM_EVENT -> LLM_CHAT_WIRE_STREAM
+      LlmRoute.LLM_CALL_TOOLS_ANTHROPIC -> LLM_CALL_TOOLS_ANTHROPIC
+      LlmRoute.LLM_TOOLS_ANSWERED_ANTHROPIC -> LLM_TOOLS_ANSWERED_ANTHROPIC
+      LlmRoute.LLM_CANCEL_ANTHROPIC -> LLM_CANCEL_ANTHROPIC
+      LlmRoute.LLM_GENERATE_ANTHROPIC -> LLM_GENERATE_ANTHROPIC
+    }
+  }
+
+  trait LlmDeepSeek = Llm.traits.LlmClient {
+    events {
+      LLM_CALL_TOOLS: LLM_CALL_TOOLS_DEEP_SEEK
+      LLM_TOOLS_ANSWERED: LLM_TOOLS_ANSWERED_DEEP_SEEK
+      LLM_CANCEL: LLM_CANCEL_DEEP_SEEK
+      LLM_GENERATE: LLM_GENERATE_DEEP_SEEK
+      LLM_EMBED_RESULT: LLM_EMBED_RESULT_DEEP_SEEK
+    }
+    config {
+      provider: deepseek
+      basePath: @config.basePath
+      model: @config.model
+    }
+    listens {
+      DeepSeekRequest.HTTP_RESULT -> LLM_CHAT_WIRE_RESULT
+      DeepSeekRequest.HTTP_REQUEST_FAILED -> LLM_CHAT_WIRE_FAILED
+      DeepSeekRequest.HTTP_REQUEST_REFUSED -> LLM_CHAT_WIRE_REFUSED
+      DeepSeekHttp.HTTP_STREAM_EVENT -> LLM_CHAT_WIRE_STREAM
+      LlmRoute.LLM_CALL_TOOLS_DEEP_SEEK -> LLM_CALL_TOOLS_DEEP_SEEK
+      LlmRoute.LLM_TOOLS_ANSWERED_DEEP_SEEK -> LLM_TOOLS_ANSWERED_DEEP_SEEK
+      LlmRoute.LLM_CANCEL_DEEP_SEEK -> LLM_CANCEL_DEEP_SEEK
+      LlmRoute.LLM_GENERATE_DEEP_SEEK -> LLM_GENERATE_DEEP_SEEK
+    }
+  }
+
+  trait LlmKimi = Llm.traits.LlmClient {
+    events {
+      LLM_CALL_TOOLS: LLM_CALL_TOOLS_KIMI
+      LLM_TOOLS_ANSWERED: LLM_TOOLS_ANSWERED_KIMI
+      LLM_CANCEL: LLM_CANCEL_KIMI
+      LLM_GENERATE: LLM_GENERATE_KIMI
+      LLM_EMBED_RESULT: LLM_EMBED_RESULT_KIMI
+    }
+    config {
+      provider: kimi
+      basePath: @config.basePath
+      model: @config.model
+    }
+    listens {
+      KimiRequest.HTTP_RESULT -> LLM_CHAT_WIRE_RESULT
+      KimiRequest.HTTP_REQUEST_FAILED -> LLM_CHAT_WIRE_FAILED
+      KimiRequest.HTTP_REQUEST_REFUSED -> LLM_CHAT_WIRE_REFUSED
+      KimiHttp.HTTP_STREAM_EVENT -> LLM_CHAT_WIRE_STREAM
+      LlmRoute.LLM_CALL_TOOLS_KIMI -> LLM_CALL_TOOLS_KIMI
+      LlmRoute.LLM_TOOLS_ANSWERED_KIMI -> LLM_TOOLS_ANSWERED_KIMI
+      LlmRoute.LLM_CANCEL_KIMI -> LLM_CANCEL_KIMI
+      LlmRoute.LLM_GENERATE_KIMI -> LLM_GENERATE_KIMI
+    }
+  }
+
+  trait LlmOpenRouter = Llm.traits.LlmClient {
+    events {
+      LLM_CALL_TOOLS: LLM_CALL_TOOLS_OPEN_ROUTER
+      LLM_TOOLS_ANSWERED: LLM_TOOLS_ANSWERED_OPEN_ROUTER
+      LLM_CANCEL: LLM_CANCEL_OPEN_ROUTER
+      LLM_GENERATE: LLM_GENERATE_OPEN_ROUTER
+      LLM_EMBED_RESULT: LLM_EMBED_RESULT_OPEN_ROUTER
+    }
+    config {
+      provider: openrouter
+      basePath: "/api/v1"
+      model: @config.model
+      providerQuantizations: @config.openRouterQuantizations
+    }
+    listens {
+      OpenRouterRequest.HTTP_RESULT -> LLM_CHAT_WIRE_RESULT
+      OpenRouterRequest.HTTP_REQUEST_FAILED -> LLM_CHAT_WIRE_FAILED
+      OpenRouterRequest.HTTP_REQUEST_REFUSED -> LLM_CHAT_WIRE_REFUSED
+      OpenRouterHttp.HTTP_STREAM_EVENT -> LLM_CHAT_WIRE_STREAM
+      LlmRoute.LLM_CALL_TOOLS_OPEN_ROUTER -> LLM_CALL_TOOLS_OPEN_ROUTER
+      LlmRoute.LLM_TOOLS_ANSWERED_OPEN_ROUTER -> LLM_TOOLS_ANSWERED_OPEN_ROUTER
+      LlmRoute.LLM_CANCEL_OPEN_ROUTER -> LLM_CANCEL_OPEN_ROUTER
+      LlmRoute.LLM_GENERATE_OPEN_ROUTER -> LLM_GENERATE_OPEN_ROUTER
+    }
+  }
+
+  trait LlmLmStudio = Llm.traits.LlmClient {
+    events {
+      LLM_CALL_TOOLS: LLM_CALL_TOOLS_LM_STUDIO
+      LLM_TOOLS_ANSWERED: LLM_TOOLS_ANSWERED_LM_STUDIO
+      LLM_CANCEL: LLM_CANCEL_LM_STUDIO
+      LLM_GENERATE: LLM_GENERATE_LM_STUDIO
+      LLM_EMBED_RESULT: LLM_EMBED_RESULT_LM_STUDIO
+    }
+    config {
+      replayReasoning: false
+      contextTokens: 32768
+      contextReserve: 6144
+      provider: lmstudio
+      basePath: @config.basePath
+      model: @config.model
+    }
+    listens {
+      LmStudioRequest.HTTP_RESULT -> LLM_CHAT_WIRE_RESULT
+      LmStudioRequest.HTTP_REQUEST_FAILED -> LLM_CHAT_WIRE_FAILED
+      LmStudioRequest.HTTP_REQUEST_REFUSED -> LLM_CHAT_WIRE_REFUSED
+      LmStudioHttp.HTTP_STREAM_EVENT -> LLM_CHAT_WIRE_STREAM
+      LlmRoute.LLM_CALL_TOOLS_LM_STUDIO -> LLM_CALL_TOOLS_LM_STUDIO
+      LlmRoute.LLM_TOOLS_ANSWERED_LM_STUDIO -> LLM_TOOLS_ANSWERED_LM_STUDIO
+      LlmRoute.LLM_CANCEL_LM_STUDIO -> LLM_CANCEL_LM_STUDIO
+      LlmRoute.LLM_GENERATE_LM_STUDIO -> LLM_GENERATE_LM_STUDIO
+    }
+  }
+
+  trait LlmOrbGen = Llm.traits.LlmClient {
+    events {
+      LLM_CALL_TOOLS: LLM_CALL_TOOLS_ORB_GEN
+      LLM_TOOLS_ANSWERED: LLM_TOOLS_ANSWERED_ORB_GEN
+      LLM_CANCEL: LLM_CANCEL_ORB_GEN
+      LLM_GENERATE: LLM_GENERATE_ORB_GEN
+      LLM_EMBED_RESULT: LLM_EMBED_RESULT_ORB_GEN
+    }
+    config {
+      provider: orbgen
+      basePath: @config.basePath
+      model: @config.model
+    }
+    listens {
+      OrbGenRequest.HTTP_RESULT -> LLM_CHAT_WIRE_RESULT
+      OrbGenRequest.HTTP_REQUEST_FAILED -> LLM_CHAT_WIRE_FAILED
+      OrbGenRequest.HTTP_REQUEST_REFUSED -> LLM_CHAT_WIRE_REFUSED
+      OrbGenHttp.HTTP_STREAM_EVENT -> LLM_CHAT_WIRE_STREAM
+      LlmRoute.LLM_CALL_TOOLS_ORB_GEN -> LLM_CALL_TOOLS_ORB_GEN
+      LlmRoute.LLM_TOOLS_ANSWERED_ORB_GEN -> LLM_TOOLS_ANSWERED_ORB_GEN
+      LlmRoute.LLM_CANCEL_ORB_GEN -> LLM_CANCEL_ORB_GEN
+      LlmRoute.LLM_GENERATE_ORB_GEN -> LLM_GENERATE_ORB_GEN
+    }
+  }
+
+  trait LlmMasar = Llm.traits.LlmClient {
+    events {
+      LLM_CALL_TOOLS: LLM_CALL_TOOLS_MASAR
+      LLM_TOOLS_ANSWERED: LLM_TOOLS_ANSWERED_MASAR
+      LLM_CANCEL: LLM_CANCEL_MASAR
+      LLM_GENERATE: LLM_GENERATE_MASAR
+      LLM_EMBED_RESULT: LLM_EMBED_RESULT_MASAR
+    }
+    config {
+      provider: masar
+      basePath: @config.basePath
+      model: @config.model
+    }
+    listens {
+      MasarRequest.HTTP_RESULT -> LLM_CHAT_WIRE_RESULT
+      MasarRequest.HTTP_REQUEST_FAILED -> LLM_CHAT_WIRE_FAILED
+      MasarRequest.HTTP_REQUEST_REFUSED -> LLM_CHAT_WIRE_REFUSED
+      MasarHttp.HTTP_STREAM_EVENT -> LLM_CHAT_WIRE_STREAM
+      LlmRoute.LLM_CALL_TOOLS_MASAR -> LLM_CALL_TOOLS_MASAR
+      LlmRoute.LLM_TOOLS_ANSWERED_MASAR -> LLM_TOOLS_ANSWERED_MASAR
+      LlmRoute.LLM_CANCEL_MASAR -> LLM_CANCEL_MASAR
+      LlmRoute.LLM_GENERATE_MASAR -> LLM_GENERATE_MASAR
+    }
+  }
+
+  trait LlmRoute -> CodingRun [optimistic] {
+    initial: ready
+
+    state ready {
+      INIT -> ready
+      RUN_CONFIGURED -> ready
+        (set @entity.provider @payload.provider)
+        (set @entity.model @payload.model)
+      LLM_CALL_TOOLS -> ready when (= @entity.provider "openai")
+        (emit LLM_CALL_TOOLS_OPEN_AI { messages: @payload.messages, tools: @payload.tools, instructions: @payload.instructions, maxSteps: @payload.maxSteps, key: @payload.key, model: @entity.model })
+      LLM_TOOLS_ANSWERED -> ready when (= @entity.provider "openai")
+        (emit LLM_TOOLS_ANSWERED_OPEN_AI { session: @payload.session, results: @payload.results })
+      LLM_CANCEL -> ready when (= @entity.provider "openai")
+        (emit LLM_CANCEL_OPEN_AI { key: @payload.key })
+      LLM_GENERATE -> ready when (= @entity.provider "openai")
+        (emit LLM_GENERATE_OPEN_AI { userPrompt: @payload.userPrompt, model: @entity.model })
+      LLM_CALL_TOOLS -> ready when (= @entity.provider "anthropic")
+        (emit LLM_CALL_TOOLS_ANTHROPIC { messages: @payload.messages, tools: @payload.tools, instructions: @payload.instructions, maxSteps: @payload.maxSteps, key: @payload.key, model: @entity.model })
+      LLM_TOOLS_ANSWERED -> ready when (= @entity.provider "anthropic")
+        (emit LLM_TOOLS_ANSWERED_ANTHROPIC { session: @payload.session, results: @payload.results })
+      LLM_CANCEL -> ready when (= @entity.provider "anthropic")
+        (emit LLM_CANCEL_ANTHROPIC { key: @payload.key })
+      LLM_GENERATE -> ready when (= @entity.provider "anthropic")
+        (emit LLM_GENERATE_ANTHROPIC { userPrompt: @payload.userPrompt, model: @entity.model })
+      LLM_CALL_TOOLS -> ready when (= @entity.provider "deepseek")
+        (emit LLM_CALL_TOOLS_DEEP_SEEK { messages: @payload.messages, tools: @payload.tools, instructions: @payload.instructions, maxSteps: @payload.maxSteps, key: @payload.key, model: @entity.model })
+      LLM_TOOLS_ANSWERED -> ready when (= @entity.provider "deepseek")
+        (emit LLM_TOOLS_ANSWERED_DEEP_SEEK { session: @payload.session, results: @payload.results })
+      LLM_CANCEL -> ready when (= @entity.provider "deepseek")
+        (emit LLM_CANCEL_DEEP_SEEK { key: @payload.key })
+      LLM_GENERATE -> ready when (= @entity.provider "deepseek")
+        (emit LLM_GENERATE_DEEP_SEEK { userPrompt: @payload.userPrompt, model: @entity.model })
+      LLM_CALL_TOOLS -> ready when (= @entity.provider "kimi")
+        (emit LLM_CALL_TOOLS_KIMI { messages: @payload.messages, tools: @payload.tools, instructions: @payload.instructions, maxSteps: @payload.maxSteps, key: @payload.key, model: @entity.model })
+      LLM_TOOLS_ANSWERED -> ready when (= @entity.provider "kimi")
+        (emit LLM_TOOLS_ANSWERED_KIMI { session: @payload.session, results: @payload.results })
+      LLM_CANCEL -> ready when (= @entity.provider "kimi")
+        (emit LLM_CANCEL_KIMI { key: @payload.key })
+      LLM_GENERATE -> ready when (= @entity.provider "kimi")
+        (emit LLM_GENERATE_KIMI { userPrompt: @payload.userPrompt, model: @entity.model })
+      LLM_CALL_TOOLS -> ready when (= @entity.provider "openrouter")
+        (emit LLM_CALL_TOOLS_OPEN_ROUTER { messages: @payload.messages, tools: @payload.tools, instructions: @payload.instructions, maxSteps: @payload.maxSteps, key: @payload.key, model: @entity.model })
+      LLM_TOOLS_ANSWERED -> ready when (= @entity.provider "openrouter")
+        (emit LLM_TOOLS_ANSWERED_OPEN_ROUTER { session: @payload.session, results: @payload.results })
+      LLM_CANCEL -> ready when (= @entity.provider "openrouter")
+        (emit LLM_CANCEL_OPEN_ROUTER { key: @payload.key })
+      LLM_GENERATE -> ready when (= @entity.provider "openrouter")
+        (emit LLM_GENERATE_OPEN_ROUTER { userPrompt: @payload.userPrompt, model: @entity.model })
+      LLM_CALL_TOOLS -> ready when (= @entity.provider "lmstudio")
+        (emit LLM_CALL_TOOLS_LM_STUDIO { messages: @payload.messages, tools: @payload.tools, instructions: @payload.instructions, maxSteps: @payload.maxSteps, key: @payload.key, model: @entity.model })
+      LLM_TOOLS_ANSWERED -> ready when (= @entity.provider "lmstudio")
+        (emit LLM_TOOLS_ANSWERED_LM_STUDIO { session: @payload.session, results: @payload.results })
+      LLM_CANCEL -> ready when (= @entity.provider "lmstudio")
+        (emit LLM_CANCEL_LM_STUDIO { key: @payload.key })
+      LLM_GENERATE -> ready when (= @entity.provider "lmstudio")
+        (emit LLM_GENERATE_LM_STUDIO { userPrompt: @payload.userPrompt, model: @entity.model })
+      LLM_CALL_TOOLS -> ready when (= @entity.provider "orbgen")
+        (emit LLM_CALL_TOOLS_ORB_GEN { messages: @payload.messages, tools: @payload.tools, instructions: @payload.instructions, maxSteps: @payload.maxSteps, key: @payload.key, model: @entity.model })
+      LLM_TOOLS_ANSWERED -> ready when (= @entity.provider "orbgen")
+        (emit LLM_TOOLS_ANSWERED_ORB_GEN { session: @payload.session, results: @payload.results })
+      LLM_CANCEL -> ready when (= @entity.provider "orbgen")
+        (emit LLM_CANCEL_ORB_GEN { key: @payload.key })
+      LLM_GENERATE -> ready when (= @entity.provider "orbgen")
+        (emit LLM_GENERATE_ORB_GEN { userPrompt: @payload.userPrompt, model: @entity.model })
+      LLM_CALL_TOOLS -> ready when (= @entity.provider "masar")
+        (emit LLM_CALL_TOOLS_MASAR { messages: @payload.messages, tools: @payload.tools, instructions: @payload.instructions, maxSteps: @payload.maxSteps, key: @payload.key, model: @entity.model })
+      LLM_TOOLS_ANSWERED -> ready when (= @entity.provider "masar")
+        (emit LLM_TOOLS_ANSWERED_MASAR { session: @payload.session, results: @payload.results })
+      LLM_CANCEL -> ready when (= @entity.provider "masar")
+        (emit LLM_CANCEL_MASAR { key: @payload.key })
+      LLM_GENERATE -> ready when (= @entity.provider "masar")
+        (emit LLM_GENERATE_MASAR { userPrompt: @payload.userPrompt, model: @entity.model })
+    }
+
+    emits {
+      LLM_CALL_TOOLS_OPEN_AI -> external {
+        messages : [AgentChatMessage]!
+        tools : [LlmToolDef]!
+        instructions : string
+        maxSteps : number
+        key : string
+        model : string
+      }
+        @description "The tool-calling request routed to the OpenAi client."
+        @tier "internal"
+      LLM_TOOLS_ANSWERED_OPEN_AI -> external {
+        session : string!
+        results : [LlmToolOutcome]!
+      }
+        @description "The tool outcomes routed to the OpenAi client."
+        @tier "internal"
+      LLM_CANCEL_OPEN_AI -> external {
+        key : string!
+      }
+        @description "The cancel routed to the OpenAi client."
+        @tier "internal"
+      LLM_GENERATE_OPEN_AI -> external {
+        userPrompt : string!
+        model : string
+      }
+        @description "The generate request routed to the OpenAi client."
+        @tier "internal"
+      LLM_CALL_TOOLS_ANTHROPIC -> external {
+        messages : [AgentChatMessage]!
+        tools : [LlmToolDef]!
+        instructions : string
+        maxSteps : number
+        key : string
+        model : string
+      }
+        @description "The tool-calling request routed to the Anthropic client."
+        @tier "internal"
+      LLM_TOOLS_ANSWERED_ANTHROPIC -> external {
+        session : string!
+        results : [LlmToolOutcome]!
+      }
+        @description "The tool outcomes routed to the Anthropic client."
+        @tier "internal"
+      LLM_CANCEL_ANTHROPIC -> external {
+        key : string!
+      }
+        @description "The cancel routed to the Anthropic client."
+        @tier "internal"
+      LLM_GENERATE_ANTHROPIC -> external {
+        userPrompt : string!
+        model : string
+      }
+        @description "The generate request routed to the Anthropic client."
+        @tier "internal"
+      LLM_CALL_TOOLS_DEEP_SEEK -> external {
+        messages : [AgentChatMessage]!
+        tools : [LlmToolDef]!
+        instructions : string
+        maxSteps : number
+        key : string
+        model : string
+      }
+        @description "The tool-calling request routed to the DeepSeek client."
+        @tier "internal"
+      LLM_TOOLS_ANSWERED_DEEP_SEEK -> external {
+        session : string!
+        results : [LlmToolOutcome]!
+      }
+        @description "The tool outcomes routed to the DeepSeek client."
+        @tier "internal"
+      LLM_CANCEL_DEEP_SEEK -> external {
+        key : string!
+      }
+        @description "The cancel routed to the DeepSeek client."
+        @tier "internal"
+      LLM_GENERATE_DEEP_SEEK -> external {
+        userPrompt : string!
+        model : string
+      }
+        @description "The generate request routed to the DeepSeek client."
+        @tier "internal"
+      LLM_CALL_TOOLS_KIMI -> external {
+        messages : [AgentChatMessage]!
+        tools : [LlmToolDef]!
+        instructions : string
+        maxSteps : number
+        key : string
+        model : string
+      }
+        @description "The tool-calling request routed to the Kimi client."
+        @tier "internal"
+      LLM_TOOLS_ANSWERED_KIMI -> external {
+        session : string!
+        results : [LlmToolOutcome]!
+      }
+        @description "The tool outcomes routed to the Kimi client."
+        @tier "internal"
+      LLM_CANCEL_KIMI -> external {
+        key : string!
+      }
+        @description "The cancel routed to the Kimi client."
+        @tier "internal"
+      LLM_GENERATE_KIMI -> external {
+        userPrompt : string!
+        model : string
+      }
+        @description "The generate request routed to the Kimi client."
+        @tier "internal"
+      LLM_CALL_TOOLS_OPEN_ROUTER -> external {
+        messages : [AgentChatMessage]!
+        tools : [LlmToolDef]!
+        instructions : string
+        maxSteps : number
+        key : string
+        model : string
+      }
+        @description "The tool-calling request routed to the OpenRouter client."
+        @tier "internal"
+      LLM_TOOLS_ANSWERED_OPEN_ROUTER -> external {
+        session : string!
+        results : [LlmToolOutcome]!
+      }
+        @description "The tool outcomes routed to the OpenRouter client."
+        @tier "internal"
+      LLM_CANCEL_OPEN_ROUTER -> external {
+        key : string!
+      }
+        @description "The cancel routed to the OpenRouter client."
+        @tier "internal"
+      LLM_GENERATE_OPEN_ROUTER -> external {
+        userPrompt : string!
+        model : string
+      }
+        @description "The generate request routed to the OpenRouter client."
+        @tier "internal"
+      LLM_CALL_TOOLS_LM_STUDIO -> external {
+        messages : [AgentChatMessage]!
+        tools : [LlmToolDef]!
+        instructions : string
+        maxSteps : number
+        key : string
+        model : string
+      }
+        @description "The tool-calling request routed to the LmStudio client."
+        @tier "internal"
+      LLM_TOOLS_ANSWERED_LM_STUDIO -> external {
+        session : string!
+        results : [LlmToolOutcome]!
+      }
+        @description "The tool outcomes routed to the LmStudio client."
+        @tier "internal"
+      LLM_CANCEL_LM_STUDIO -> external {
+        key : string!
+      }
+        @description "The cancel routed to the LmStudio client."
+        @tier "internal"
+      LLM_GENERATE_LM_STUDIO -> external {
+        userPrompt : string!
+        model : string
+      }
+        @description "The generate request routed to the LmStudio client."
+        @tier "internal"
+      LLM_CALL_TOOLS_ORB_GEN -> external {
+        messages : [AgentChatMessage]!
+        tools : [LlmToolDef]!
+        instructions : string
+        maxSteps : number
+        key : string
+        model : string
+      }
+        @description "The tool-calling request routed to the OrbGen client."
+        @tier "internal"
+      LLM_TOOLS_ANSWERED_ORB_GEN -> external {
+        session : string!
+        results : [LlmToolOutcome]!
+      }
+        @description "The tool outcomes routed to the OrbGen client."
+        @tier "internal"
+      LLM_CANCEL_ORB_GEN -> external {
+        key : string!
+      }
+        @description "The cancel routed to the OrbGen client."
+        @tier "internal"
+      LLM_GENERATE_ORB_GEN -> external {
+        userPrompt : string!
+        model : string
+      }
+        @description "The generate request routed to the OrbGen client."
+        @tier "internal"
+      LLM_CALL_TOOLS_MASAR -> external {
+        messages : [AgentChatMessage]!
+        tools : [LlmToolDef]!
+        instructions : string
+        maxSteps : number
+        key : string
+        model : string
+      }
+        @description "The tool-calling request routed to the Masar client."
+        @tier "internal"
+      LLM_TOOLS_ANSWERED_MASAR -> external {
+        session : string!
+        results : [LlmToolOutcome]!
+      }
+        @description "The tool outcomes routed to the Masar client."
+        @tier "internal"
+      LLM_CANCEL_MASAR -> external {
+        key : string!
+      }
+        @description "The cancel routed to the Masar client."
+        @tier "internal"
+      LLM_GENERATE_MASAR -> external {
+        userPrompt : string!
+        model : string
+      }
+        @description "The generate request routed to the Masar client."
+        @tier "internal"
+    }
+
+    listens {
+      AgentTools.LLM_CALL_TOOLS -> LLM_CALL_TOOLS
+      AgentTools.LLM_TOOLS_ANSWERED -> LLM_TOOLS_ANSWERED
+      AgentTools.LLM_CANCEL -> LLM_CANCEL
+      CodingAgent.RUN_CONFIGURED -> RUN_CONFIGURED
+      RUN_CONFIGURED {
+        provider : string!
+        model : string!
+      }
+      LLM_CALL_TOOLS {
+        messages : [AgentChatMessage]!
+        tools : [LlmToolDef]!
+        instructions : string
+        maxSteps : number
+        key : string
+      }
+      LLM_TOOLS_ANSWERED {
+        session : string!
+        results : [LlmToolOutcome]!
+      }
+      LLM_CANCEL {
+        key : string!
+      }
+      LLM_GENERATE {
+        userPrompt : string!
+      }
+    }
+  }
+
+  trait OpenAiRequest = Req.traits.HttpRequest {
+    listens {
+      OpenAiRequestDelay.ELAPSED -> RETRY_ELAPSED
+      OpenAiRequestDeadline.ELAPSED -> TIMEOUT_ELAPSED
+      LlmOpenAi.LLM_CHAT_WIRE -> HTTP_REQUEST
+      LlmOpenAi.LLM_CHAT_WIRE_CANCEL -> HTTP_REQUEST_CANCEL
+      OpenAiHttp.HTTP_REPLIED -> HTTP_REPLIED
+      OpenAiHttp.HTTP_FAILED -> HTTP_FAILED
+    }
+  }
+
+  trait OpenAiRequestDelay = Req.traits.RequestDelay {
+    listens {
+      OpenAiRequest.RETRY_WAIT -> START
+      OpenAiRequest.RETRY_STOP -> CANCEL
+    }
+  }
+
+  trait OpenAiRequestDeadline = Req.traits.RequestDeadline {
+    listens {
+      OpenAiRequest.TIMEOUT_START -> START
+      OpenAiRequest.TIMEOUT_STOP -> CANCEL
+    }
+  }
+
+  trait OpenAiHttpFrame = Frame.traits.HttpFrame {
+    listens {
+      OpenAiHttp.HC_FRAME -> FRAME_RUN
+    }
+  }
+
+  trait OpenAiHttp = Http.traits.HttpClient {
+    config {
+      host: "api.openai.com"
+      port: 443
+      tls: true
+      serverName: "api.openai.com"
+      credential: @config.apiKey
+      credentialHeader: "authorization"
+      credentialPrefix: "Bearer "
+    }
+    listens {
+      OpenAiRequest.HTTP_SEND -> HTTP_SEND
+      OpenAiRequest.HTTP_CANCEL -> HTTP_CANCEL
+      OpenAiHttpFrame.FRAME_EVENT -> HC_FRAME_EVENT
+      OpenAiHttpFrame.FRAME_DRAINED -> HC_DRAINED
+      OpenAiHttpFrame.FRAME_FAILED -> HC_FRAME_FAILED
+    }
+  }
+
+  trait AnthropicRequest = Req.traits.HttpRequest {
+    listens {
+      AnthropicRequestDelay.ELAPSED -> RETRY_ELAPSED
+      AnthropicRequestDeadline.ELAPSED -> TIMEOUT_ELAPSED
+      LlmAnthropic.LLM_CHAT_WIRE -> HTTP_REQUEST
+      LlmAnthropic.LLM_CHAT_WIRE_CANCEL -> HTTP_REQUEST_CANCEL
+      AnthropicHttp.HTTP_REPLIED -> HTTP_REPLIED
+      AnthropicHttp.HTTP_FAILED -> HTTP_FAILED
+    }
+  }
+
+  trait AnthropicRequestDelay = Req.traits.RequestDelay {
+    listens {
+      AnthropicRequest.RETRY_WAIT -> START
+      AnthropicRequest.RETRY_STOP -> CANCEL
+    }
+  }
+
+  trait AnthropicRequestDeadline = Req.traits.RequestDeadline {
+    listens {
+      AnthropicRequest.TIMEOUT_START -> START
+      AnthropicRequest.TIMEOUT_STOP -> CANCEL
+    }
+  }
+
+  trait AnthropicHttpFrame = Frame.traits.HttpFrame {
+    listens {
+      AnthropicHttp.HC_FRAME -> FRAME_RUN
+    }
+  }
+
+  trait AnthropicHttp = Http.traits.HttpClient {
+    config {
+      host: "api.anthropic.com"
+      port: 443
+      tls: true
+      serverName: "api.anthropic.com"
+      credential: "ANTHROPIC_API_KEY"
+      credentialHeader: "x-api-key"
+    }
+    listens {
+      AnthropicRequest.HTTP_SEND -> HTTP_SEND
+      AnthropicRequest.HTTP_CANCEL -> HTTP_CANCEL
+      AnthropicHttpFrame.FRAME_EVENT -> HC_FRAME_EVENT
+      AnthropicHttpFrame.FRAME_DRAINED -> HC_DRAINED
+      AnthropicHttpFrame.FRAME_FAILED -> HC_FRAME_FAILED
+    }
+  }
+
+  trait DeepSeekRequest = Req.traits.HttpRequest {
+    listens {
+      DeepSeekRequestDelay.ELAPSED -> RETRY_ELAPSED
+      DeepSeekRequestDeadline.ELAPSED -> TIMEOUT_ELAPSED
+      LlmDeepSeek.LLM_CHAT_WIRE -> HTTP_REQUEST
+      LlmDeepSeek.LLM_CHAT_WIRE_CANCEL -> HTTP_REQUEST_CANCEL
+      DeepSeekHttp.HTTP_REPLIED -> HTTP_REPLIED
+      DeepSeekHttp.HTTP_FAILED -> HTTP_FAILED
+    }
+  }
+
+  trait DeepSeekRequestDelay = Req.traits.RequestDelay {
+    listens {
+      DeepSeekRequest.RETRY_WAIT -> START
+      DeepSeekRequest.RETRY_STOP -> CANCEL
+    }
+  }
+
+  trait DeepSeekRequestDeadline = Req.traits.RequestDeadline {
+    listens {
+      DeepSeekRequest.TIMEOUT_START -> START
+      DeepSeekRequest.TIMEOUT_STOP -> CANCEL
+    }
+  }
+
+  trait DeepSeekHttpFrame = Frame.traits.HttpFrame {
+    listens {
+      DeepSeekHttp.HC_FRAME -> FRAME_RUN
+    }
+  }
+
+  trait DeepSeekHttp = Http.traits.HttpClient {
+    config {
+      host: "api.deepseek.com"
+      port: 443
+      tls: true
+      serverName: "api.deepseek.com"
+      credential: "DEEPSEEK_API_KEY"
+      credentialHeader: "authorization"
+      credentialPrefix: "Bearer "
+    }
+    listens {
+      DeepSeekRequest.HTTP_SEND -> HTTP_SEND
+      DeepSeekRequest.HTTP_CANCEL -> HTTP_CANCEL
+      DeepSeekHttpFrame.FRAME_EVENT -> HC_FRAME_EVENT
+      DeepSeekHttpFrame.FRAME_DRAINED -> HC_DRAINED
+      DeepSeekHttpFrame.FRAME_FAILED -> HC_FRAME_FAILED
+    }
+  }
+
+  trait KimiRequest = Req.traits.HttpRequest {
+    listens {
+      KimiRequestDelay.ELAPSED -> RETRY_ELAPSED
+      KimiRequestDeadline.ELAPSED -> TIMEOUT_ELAPSED
+      LlmKimi.LLM_CHAT_WIRE -> HTTP_REQUEST
+      LlmKimi.LLM_CHAT_WIRE_CANCEL -> HTTP_REQUEST_CANCEL
+      KimiHttp.HTTP_REPLIED -> HTTP_REPLIED
+      KimiHttp.HTTP_FAILED -> HTTP_FAILED
+    }
+  }
+
+  trait KimiRequestDelay = Req.traits.RequestDelay {
+    listens {
+      KimiRequest.RETRY_WAIT -> START
+      KimiRequest.RETRY_STOP -> CANCEL
+    }
+  }
+
+  trait KimiRequestDeadline = Req.traits.RequestDeadline {
+    listens {
+      KimiRequest.TIMEOUT_START -> START
+      KimiRequest.TIMEOUT_STOP -> CANCEL
+    }
+  }
+
+  trait KimiHttpFrame = Frame.traits.HttpFrame {
+    listens {
+      KimiHttp.HC_FRAME -> FRAME_RUN
+    }
+  }
+
+  trait KimiHttp = Http.traits.HttpClient {
+    config {
+      host: "api.moonshot.ai"
+      port: 443
+      tls: true
+      serverName: "api.moonshot.ai"
+      credential: "KIMI_API_KEY"
+      credentialHeader: "authorization"
+      credentialPrefix: "Bearer "
+    }
+    listens {
+      KimiRequest.HTTP_SEND -> HTTP_SEND
+      KimiRequest.HTTP_CANCEL -> HTTP_CANCEL
+      KimiHttpFrame.FRAME_EVENT -> HC_FRAME_EVENT
+      KimiHttpFrame.FRAME_DRAINED -> HC_DRAINED
+      KimiHttpFrame.FRAME_FAILED -> HC_FRAME_FAILED
+    }
+  }
+
+  trait OpenRouterRequest = Req.traits.HttpRequest {
+    listens {
+      OpenRouterRequestDelay.ELAPSED -> RETRY_ELAPSED
+      OpenRouterRequestDeadline.ELAPSED -> TIMEOUT_ELAPSED
+      LlmOpenRouter.LLM_CHAT_WIRE -> HTTP_REQUEST
+      LlmOpenRouter.LLM_CHAT_WIRE_CANCEL -> HTTP_REQUEST_CANCEL
+      OpenRouterHttp.HTTP_REPLIED -> HTTP_REPLIED
+      OpenRouterHttp.HTTP_FAILED -> HTTP_FAILED
+    }
+  }
+
+  trait OpenRouterRequestDelay = Req.traits.RequestDelay {
+    listens {
+      OpenRouterRequest.RETRY_WAIT -> START
+      OpenRouterRequest.RETRY_STOP -> CANCEL
+    }
+  }
+
+  trait OpenRouterRequestDeadline = Req.traits.RequestDeadline {
+    listens {
+      OpenRouterRequest.TIMEOUT_START -> START
+      OpenRouterRequest.TIMEOUT_STOP -> CANCEL
+    }
+  }
+
+  trait OpenRouterHttpFrame = Frame.traits.HttpFrame {
+    listens {
+      OpenRouterHttp.HC_FRAME -> FRAME_RUN
+    }
+  }
+
+  trait OpenRouterHttp = Http.traits.HttpClient {
+    config {
+      host: "openrouter.ai"
+      port: 443
+      tls: true
+      serverName: "openrouter.ai"
+      credential: "OPEN_ROUTER_API_KEY"
+      credentialHeader: "authorization"
+      credentialPrefix: "Bearer "
+    }
+    listens {
+      OpenRouterRequest.HTTP_SEND -> HTTP_SEND
+      OpenRouterRequest.HTTP_CANCEL -> HTTP_CANCEL
+      OpenRouterHttpFrame.FRAME_EVENT -> HC_FRAME_EVENT
+      OpenRouterHttpFrame.FRAME_DRAINED -> HC_DRAINED
+      OpenRouterHttpFrame.FRAME_FAILED -> HC_FRAME_FAILED
+    }
+  }
+
+  trait LmStudioRequest = Req.traits.HttpRequest {
+    listens {
+      LmStudioRequestDelay.ELAPSED -> RETRY_ELAPSED
+      LmStudioRequestDeadline.ELAPSED -> TIMEOUT_ELAPSED
+      LlmLmStudio.LLM_CHAT_WIRE -> HTTP_REQUEST
+      LlmLmStudio.LLM_CHAT_WIRE_CANCEL -> HTTP_REQUEST_CANCEL
+      LmStudioHttp.HTTP_REPLIED -> HTTP_REPLIED
+      LmStudioHttp.HTTP_FAILED -> HTTP_FAILED
+    }
+  }
+
+  trait LmStudioRequestDelay = Req.traits.RequestDelay {
+    listens {
+      LmStudioRequest.RETRY_WAIT -> START
+      LmStudioRequest.RETRY_STOP -> CANCEL
+    }
+  }
+
+  trait LmStudioRequestDeadline = Req.traits.RequestDeadline {
+    listens {
+      LmStudioRequest.TIMEOUT_START -> START
+      LmStudioRequest.TIMEOUT_STOP -> CANCEL
+    }
+  }
+
+  trait LmStudioHttpFrame = Frame.traits.HttpFrame {
+    listens {
+      LmStudioHttp.HC_FRAME -> FRAME_RUN
+    }
+  }
+
+  trait LmStudioHttp = Http.traits.HttpClient {
+    config {
+      host: "127.0.0.1"
+      port: 1234
+      tls: false
+      serverName: "127.0.0.1"
+    }
+    listens {
+      LmStudioRequest.HTTP_SEND -> HTTP_SEND
+      LmStudioRequest.HTTP_CANCEL -> HTTP_CANCEL
+      LmStudioHttpFrame.FRAME_EVENT -> HC_FRAME_EVENT
+      LmStudioHttpFrame.FRAME_DRAINED -> HC_DRAINED
+      LmStudioHttpFrame.FRAME_FAILED -> HC_FRAME_FAILED
+    }
+  }
+
+  trait OrbGenRequest = Req.traits.HttpRequest {
+    listens {
+      OrbGenRequestDelay.ELAPSED -> RETRY_ELAPSED
+      OrbGenRequestDeadline.ELAPSED -> TIMEOUT_ELAPSED
+      LlmOrbGen.LLM_CHAT_WIRE -> HTTP_REQUEST
+      LlmOrbGen.LLM_CHAT_WIRE_CANCEL -> HTTP_REQUEST_CANCEL
+      OrbGenHttp.HTTP_REPLIED -> HTTP_REPLIED
+      OrbGenHttp.HTTP_FAILED -> HTTP_FAILED
+    }
+  }
+
+  trait OrbGenRequestDelay = Req.traits.RequestDelay {
+    listens {
+      OrbGenRequest.RETRY_WAIT -> START
+      OrbGenRequest.RETRY_STOP -> CANCEL
+    }
+  }
+
+  trait OrbGenRequestDeadline = Req.traits.RequestDeadline {
+    listens {
+      OrbGenRequest.TIMEOUT_START -> START
+      OrbGenRequest.TIMEOUT_STOP -> CANCEL
+    }
+  }
+
+  trait OrbGenHttpFrame = Frame.traits.HttpFrame {
+    listens {
+      OrbGenHttp.HC_FRAME -> FRAME_RUN
+    }
+  }
+
+  trait OrbGenHttp = Http.traits.HttpClient {
+    config {
+      host: @config.orbgenHost
+      port: @config.orbgenPort
+      tls: @config.orbgenTls
+      serverName: @config.orbgenHost
+    }
+    listens {
+      OrbGenRequest.HTTP_SEND -> HTTP_SEND
+      OrbGenRequest.HTTP_CANCEL -> HTTP_CANCEL
+      OrbGenHttpFrame.FRAME_EVENT -> HC_FRAME_EVENT
+      OrbGenHttpFrame.FRAME_DRAINED -> HC_DRAINED
+      OrbGenHttpFrame.FRAME_FAILED -> HC_FRAME_FAILED
+    }
+  }
+
+  trait MasarRequest = Req.traits.HttpRequest {
+    listens {
+      MasarRequestDelay.ELAPSED -> RETRY_ELAPSED
+      MasarRequestDeadline.ELAPSED -> TIMEOUT_ELAPSED
+      LlmMasar.LLM_CHAT_WIRE -> HTTP_REQUEST
+      LlmMasar.LLM_CHAT_WIRE_CANCEL -> HTTP_REQUEST_CANCEL
+      MasarHttp.HTTP_REPLIED -> HTTP_REPLIED
+      MasarHttp.HTTP_FAILED -> HTTP_FAILED
+    }
+  }
+
+  trait MasarRequestDelay = Req.traits.RequestDelay {
+    listens {
+      MasarRequest.RETRY_WAIT -> START
+      MasarRequest.RETRY_STOP -> CANCEL
+    }
+  }
+
+  trait MasarRequestDeadline = Req.traits.RequestDeadline {
+    listens {
+      MasarRequest.TIMEOUT_START -> START
+      MasarRequest.TIMEOUT_STOP -> CANCEL
+    }
+  }
+
+  trait MasarHttpFrame = Frame.traits.HttpFrame {
+    listens {
+      MasarHttp.HC_FRAME -> FRAME_RUN
+    }
+  }
+
+  trait MasarHttp = Http.traits.HttpClient {
+    config {
+      host: @config.masarHost
+      port: @config.masarPort
+      tls: @config.masarTls
+      serverName: @config.masarHost
+      credential: @config.apiKey
+      credentialHeader: "authorization"
+      credentialPrefix: "Bearer "
+    }
+    listens {
+      MasarRequest.HTTP_SEND -> HTTP_SEND
+      MasarRequest.HTTP_CANCEL -> HTTP_CANCEL
+      MasarHttpFrame.FRAME_EVENT -> HC_FRAME_EVENT
+      MasarHttpFrame.FRAME_DRAINED -> HC_DRAINED
+      MasarHttpFrame.FRAME_FAILED -> HC_FRAME_FAILED
+    }
+  }
+
+  entity CodingSearch [runtime] {
+    id : string!
+    callId : string @description "The tool call the loop waits on." = ""
+    query : string @description "The search the call asked for." = ""
+  }
+
+  trait ReadBehavior = OrbTools.traits.AgentOrbTools {
+    listens {
+      CodingAgent.WORKDIR_SET -> ORB_TOOLS_CWD
+      AgentTools.TOOL_PENDING -> TOOL_PENDING
+      CodingTools.LOOKUP_READ -> ORB_READ_BEHAVIOR
+      BehaviorLookup.ORB_LOOKUP_FOUND -> OrbLookupFound
+      BehaviorLookup.ORB_LOOKUP_FAILED -> OrbLookupFailed
+    }
+  }
+
+  trait BehaviorLookup = Lookup.traits.OrbLookup {
+    listens {
+      ReadBehavior.ORB_LOOKUP -> ORB_LOOKUP
+    }
+  }
+
+  trait BehaviorSearch -> CodingSearch [optimistic] {
+    config {
+      scope : [string] = ["almadar-std"]
+        @label "Where to search"
+        @description "Registry folders find_behaviors searches."
+        @tier "domain"
+      take : number = 5
+        @label "Results"
+        @description "How many behaviors find_behaviors answers, best first."
+        @tier "policy"
+      skipTopics : [string] = ["spec"]
+        @label "Topics left out"
+        @description "Registry topics find_behaviors never answers; spec holds design contracts, not behaviors to compose."
+        @tier "policy"
+    }
+    initial: ready
+
+    state ready {
+      INIT -> ready
+      TOOL_PENDING -> ready
+        (set @entity.callId @payload.callId)
+      FIND_BEHAVIORS -> searching
+        (set @entity.query @payload.query)
+        (emit SEARCH_BEHAVIORS { paths: @config.scope, exposure: [], traits: false, query: @payload.query, take: @config.take, skipTopics: @config.skipTopics })
+    }
+
+    state searching {
+      INIT -> searching
+      RANKED -> ready when (= (array/len ?rows) 0)
+        (emit TOOL_RESULT { callId: @entity.callId, result: (str/concat "no installed behavior matches \"" @entity.query "\"") })
+      RANKED -> ready when (> (array/len ?rows) 0)
+        (emit TOOL_RESULT { callId: @entity.callId, result: (str/join (array/map ?rows (fn r (str/concat @r.importPath " (" (/ (math/round (* @r.score 100)) 100) "): " @r.description))) "\n") })
+      REFUSED -> ready
+        (emit TOOL_FAILED { callId: @entity.callId, error: (str/concat "behavior search failed (" ?code "): " ?detail) })
+    }
+
+    emits {
+      SEARCH_BEHAVIORS -> external {
+        paths : [string]!
+        exposure : [string]!
+        traits : boolean!
+        query : string!
+        take : number!
+        skipTopics : [string]!
+      }
+        @description "Internal: ask std-catalog-vectors for the best behaviors by meaning."
+        @tier "internal"
+      TOOL_RESULT -> external {
+        callId : string!
+        result : string!
+      }
+        @description "The search's answer, which std-agent-tool-loop hands back to the model."
+      TOOL_FAILED -> external {
+        callId : string!
+        error : string!
+      }
+        @description "The search could not answer; std-agent-tool-loop hands the reason back to the model."
+    }
+
+    listens {
+      FIND_BEHAVIORS -> input {
+        query : string!
+      }
+        @description "Find installed behaviors by what they do: the best few by meaning, each with its score and description."
+        @synonyms "find behaviors, search behaviors, which behavior does this"
+      AgentTools.TOOL_PENDING -> TOOL_PENDING
+      CodingTools.LOOKUP_FIND -> FIND_BEHAVIORS
+      TOOL_PENDING {
+        callId : string!
+        tool : string!
+      }
+      CatalogVectors.CATALOG_VECTORS_RANKED -> RANKED
+      CatalogVectors.CATALOG_VECTORS_REFUSED -> REFUSED
+      RANKED {
+        rows : [SearchRanked]!
+        query : string!
+        model : string!
+      }
+      REFUSED {
+        code : string!
+        detail : string!
+      }
+    }
+  }
+
+  trait CatalogVectors = Cv.traits.CatalogVectors {
+    listens {
+      BehaviorSearch.SEARCH_BEHAVIORS -> CATALOG_VECTORS_SEARCH
+      CvTexts.ENTRY_TEXTS_BUILT -> ENTRY_TEXTS_BUILT
+      CvSources.SOURCES_READY -> SOURCES_READY
+      CvSources.SOURCES_REFUSED -> SOURCES_REFUSED
+      CvResolve.VECTORS_ANSWERED -> VECTORS_ANSWERED
+      CvResolve.VECTORS_REFUSED -> VECTORS_REFUSED
+    }
+  }
+
+  trait CvTexts = Texts.traits.BehaviorTexts {
+    listens {
+      CatalogVectors.CV_ENTRY_TEXTS -> BUILD_ENTRY_TEXTS
+    }
+  }
+
+  trait CvSources = Sources.traits.VectorSources {
+    listens {
+      CatalogVectors.CV_SOURCES -> SOURCES
+      CvResolve.USER_STORE_NEEDED -> USER_STORE_NEEDED
+    }
+  }
+
+  trait CvResolve = ResolveAtom.traits.VectorResolve {
+    config {
+      maxTextChars: 12000
+    }
+    listens {
+      CatalogVectors.CV_RESOLVE -> RESOLVE
+      CvSources.USER_STORE_READ -> USER_STORE_READ
+      CvStore.VECTOR_RESOLVED -> VECTOR_RESOLVED
+      CvStore.VECTOR_REFUSED -> VECTOR_REFUSED
+      ResolveLlmOrShared.LLM_EMBED_RESULT -> LLM_EMBED_RESULT
+      ResolveLlmOrShared.LLM_FAILED -> LLM_FAILED
+      ResolveLlmOrOwn.LLM_EMBED_RESULT -> LLM_EMBED_RESULT
+      ResolveLlmOrOwn.LLM_FAILED -> LLM_FAILED
+      ResolveLlmOaShared.LLM_EMBED_RESULT -> LLM_EMBED_RESULT
+      ResolveLlmOaShared.LLM_FAILED -> LLM_FAILED
+      ResolveLlmOaOwn.LLM_EMBED_RESULT -> LLM_EMBED_RESULT
+      ResolveLlmOaOwn.LLM_FAILED -> LLM_FAILED
+      ResolveLlmLm.LLM_EMBED_RESULT -> LLM_EMBED_RESULT
+      ResolveLlmLmAt.LLM_EMBED_RESULT -> LLM_EMBED_RESULT
+      ResolveLlmLm.LLM_FAILED -> LLM_FAILED
+      ResolveLlmLmAt.LLM_FAILED -> LLM_FAILED
+      CvWrite.VECTOR_WRITTEN -> VECTOR_WRITTEN
+      CvWrite.VECTOR_WRITE_REFUSED -> VECTOR_WRITE_REFUSED
+      RESOLVE {
+        wanted : [WantedText]!
+        snapshots : [bytes]!
+        snapshotPaths : [string]
+        userDir : string!
+        userAnchor : string!
+        providerModel : string!
+        providerKind : string
+        embedModel : string
+      }
+      USER_STORE_READ {
+        data : bytes!
+      }
+      VECTOR_RESOLVED {
+        model : string!
+        entries : [StoreEntry]!
+      }
+      VECTOR_REFUSED {
+        code : string!
+        detail : string!
+      }
+      LLM_EMBED_RESULT {
+        embeddings : [[number]]!
+      }
+      LLM_FAILED {
+        code : string
+        message : string!
+      }
+      VECTOR_WRITTEN {
+        path : string!
+        count : number!
+      }
+      VECTOR_WRITE_REFUSED {
+        code : string!
+        detail : string!
+      }
+    }
+  }
+  trait CvStore = Store.traits.VectorLookup {
+    listens {
+      CvResolve.VECTOR_LOOKUP_MANY -> VECTOR_LOOKUP_MANY
+      CvWrite.VECTOR_LOOKUP_MANY -> VECTOR_LOOKUP_MANY
+      CvSig6.SIG6_DONE -> SIG6_DONE
+      CvSig6.SIG6_REFUSED -> SIG6_REFUSED
+    }
+  }
+  trait CvWrite = Write.traits.VectorWrite {
+    listens {
+      CvResolve.VECTOR_WRITE -> VECTOR_WRITE
+      CvQuantize.QUANTIZED -> QUANTIZED
+      CvQuantize.QUANTIZE_REFUSED -> QUANTIZE_REFUSED
+      CvStore.VECTOR_RESOLVED -> VECTOR_RESOLVED
+      CvStore.VECTOR_REFUSED -> VECTOR_REFUSED
+      CvDelay.ELAPSED -> ELAPSED
+    }
+  }
+  trait CvQuantize = Quantize.traits.VectorQuantize {
+    listens {
+      CvWrite.QUANTIZE -> QUANTIZE
+      CvF32.F32_ENCODED -> F32_ENCODED
+      CvF32.F32_REFUSED -> F32_REFUSED
+      CvSig6.SIG6_DONE -> SIG6_DONE
+      CvSig6.SIG6_REFUSED -> SIG6_REFUSED
+    }
+  }
+  trait CvF32 = F32.traits.F32Encode {
+    listens {
+      CvQuantize.F32_ENCODE -> F32_ENCODE
+      CvSig6.F32_ENCODE -> F32_ENCODE
+    }
+  }
+  trait CvSig6 = Sig6.traits.Sig6 {
+    listens {
+      CvQuantize.SIG6 -> SIG6
+      CvStore.SIG6 -> SIG6
+      CvBigCmp.BIGCMP_ANSWERED -> BIGCMP_ANSWERED
+      CvF32.F32_ENCODED -> F32_ENCODED
+      CvF32.F32_REFUSED -> F32_REFUSED
+    }
+  }
+  trait CvBigCmp = BigCmp.traits.BigCmp {
+    listens {
+      CvSig6.BIGCMP_BATCH -> BIGCMP_BATCH
+    }
+  }
+  trait CvDelay = Delay.traits.Delay {
+    listens {
+      CvWrite.LOCK_WAIT -> START
+    }
+  }
+  trait ResolveLlmOrShared = ResolveAtom.traits.ResolveLlmOrShared {
+    listens {
+      CvResolve.LLM_EMBED_ORS -> LLM_EMBED_ORS
+      ResolveOrSharedWait.WAITED_ORS -> LLM_EMBED_WAITED
+      ResolveOrSharedRequest.HTTP_RESULT -> LLM_EMBED_WIRE_RESULT
+      ResolveOrSharedRequest.HTTP_REQUEST_FAILED -> LLM_EMBED_WIRE_FAILED
+      ResolveOrSharedRequest.HTTP_REQUEST_REFUSED -> LLM_EMBED_WIRE_REFUSED
+    }
+  }
+  trait ResolveLlmOrOwn = ResolveAtom.traits.ResolveLlmOrOwn {
+    listens {
+      CvResolve.LLM_EMBED_ORO -> LLM_EMBED_ORO
+      ResolveOrOwnWait.WAITED_ORO -> LLM_EMBED_WAITED
+      ResolveOrOwnRequest.HTTP_RESULT -> LLM_EMBED_WIRE_RESULT
+      ResolveOrOwnRequest.HTTP_REQUEST_FAILED -> LLM_EMBED_WIRE_FAILED
+      ResolveOrOwnRequest.HTTP_REQUEST_REFUSED -> LLM_EMBED_WIRE_REFUSED
+    }
+  }
+  trait ResolveLlmOaShared = ResolveAtom.traits.ResolveLlmOaShared {
+    listens {
+      CvResolve.LLM_EMBED_OAS -> LLM_EMBED_OAS
+      ResolveOaSharedWait.WAITED_OAS -> LLM_EMBED_WAITED
+      ResolveOaSharedRequest.HTTP_RESULT -> LLM_EMBED_WIRE_RESULT
+      ResolveOaSharedRequest.HTTP_REQUEST_FAILED -> LLM_EMBED_WIRE_FAILED
+      ResolveOaSharedRequest.HTTP_REQUEST_REFUSED -> LLM_EMBED_WIRE_REFUSED
+    }
+  }
+  trait ResolveLlmOaOwn = ResolveAtom.traits.ResolveLlmOaOwn {
+    listens {
+      CvResolve.LLM_EMBED_OAO -> LLM_EMBED_OAO
+      ResolveOaOwnWait.WAITED_OAO -> LLM_EMBED_WAITED
+      ResolveOaOwnRequest.HTTP_RESULT -> LLM_EMBED_WIRE_RESULT
+      ResolveOaOwnRequest.HTTP_REQUEST_FAILED -> LLM_EMBED_WIRE_FAILED
+      ResolveOaOwnRequest.HTTP_REQUEST_REFUSED -> LLM_EMBED_WIRE_REFUSED
+    }
+  }
+  trait ResolveLlmLm = ResolveAtom.traits.ResolveLlmLm {
+    listens {
+      CvResolve.LLM_EMBED_LM -> LLM_EMBED_LM
+      ResolveLmWait.WAITED_LM -> LLM_EMBED_WAITED
+      ResolveLmRequest.HTTP_RESULT -> LLM_EMBED_WIRE_RESULT
+      ResolveLmRequest.HTTP_REQUEST_FAILED -> LLM_EMBED_WIRE_FAILED
+      ResolveLmRequest.HTTP_REQUEST_REFUSED -> LLM_EMBED_WIRE_REFUSED
+    }
+  }
+
+  trait ResolveLlmLmAt = ResolveAtom.traits.ResolveLlmLmAt {
+    listens {
+      CvResolve.LLM_EMBED_LMAT -> LLM_EMBED_LMAT
+      ResolveLmAtWait.WAITED_LMAT -> LLM_EMBED_WAITED
+      ResolveLmAtRequest.HTTP_RESULT -> LLM_EMBED_WIRE_RESULT
+      ResolveLmAtRequest.HTTP_REQUEST_FAILED -> LLM_EMBED_WIRE_FAILED
+      ResolveLmAtRequest.HTTP_REQUEST_REFUSED -> LLM_EMBED_WIRE_REFUSED
+    }
+  }
+  trait ResolveOrSharedWait = ResolveAtom.traits.ResolveOrSharedWait {}
+  trait ResolveOrSharedRequest = ResolveAtom.traits.ResolveOrSharedRequest {}
+  trait ResolveOrSharedHttp = ResolveAtom.traits.ResolveOrSharedHttp {}
+  trait ResolveOrOwnWait = ResolveAtom.traits.ResolveOrOwnWait {}
+  trait ResolveOrOwnRequest = ResolveAtom.traits.ResolveOrOwnRequest {}
+  trait ResolveOrOwnHttp = ResolveAtom.traits.ResolveOrOwnHttp {}
+  trait ResolveOaSharedWait = ResolveAtom.traits.ResolveOaSharedWait {}
+  trait ResolveOaSharedRequest = ResolveAtom.traits.ResolveOaSharedRequest {}
+  trait ResolveOaSharedHttp = ResolveAtom.traits.ResolveOaSharedHttp {}
+  trait ResolveOaOwnWait = ResolveAtom.traits.ResolveOaOwnWait {}
+  trait ResolveOaOwnRequest = ResolveAtom.traits.ResolveOaOwnRequest {}
+  trait ResolveOaOwnHttp = ResolveAtom.traits.ResolveOaOwnHttp {}
+  trait ResolveLmWait = ResolveAtom.traits.ResolveLmWait {}
+  trait ResolveLmAtWait = ResolveAtom.traits.ResolveLmAtWait {}
+  trait ResolveLmRequest = ResolveAtom.traits.ResolveLmRequest {}
+  trait ResolveLmAtRequest = ResolveAtom.traits.ResolveLmAtRequest {}
+  trait ResolveLmHttp = ResolveAtom.traits.ResolveLmHttp {}
+  trait ResolveLmAtHttp = ResolveAtom.traits.ResolveLmAtHttp {}
+
+  trait OrbRunner = Cli.traits.CliRunner {
+    config {
+      commands: [{ anchor: { env: "ORB_BIN" } }, "orb"]
+      passEnv: ["PATH", "HOME"]
+    }
+    listens {
+      CodingTools.RUN_ORB -> CLI_RUN
+    }
+  }
+
+  trait GateRunner = Cli.traits.CliRunner {
+    config {
+      commands: [{ anchor: { env: "ORB_BIN" } }, "orb"]
+      passEnv: ["PATH", "HOME"]
+    }
+    listens {
+      CodingAgent.RUN_GATE -> CLI_RUN
+    }
+  }
+
+  trait GitRunner = Cli.traits.CliRunner {
+    config {
+      commands: ["git"]
+    }
+    listens {
+      CodingTools.RUN_GIT -> CLI_RUN
+    }
+  }
+
+  trait PnpmRunner = Cli.traits.CliRunner {
+    config {
+      commands: ["pnpm"]
+    }
+    listens {
+      CodingTools.RUN_PNPM -> CLI_RUN
+    }
+  }
+
+  page "/coding-agent" as CodingAgentPage -> CodingAgent, CodingTools, ApprovalConfirm
+  page boot as CodingAgentStart -> ArgsCli, AgentTools, ReadBehavior, BehaviorLookup, AgentProgress, AgentFileTools, PdfText, PdfCli, LlmRoute, LlmOpenAi, LlmAnthropic, LlmDeepSeek, LlmKimi, LlmOpenRouter, LlmLmStudio, LlmOrbGen, LlmMasar, OpenAiRequest, OpenAiRequestDelay, OpenAiRequestDeadline, OpenAiHttp, OpenAiHttpFrame, AnthropicRequest, AnthropicRequestDelay, AnthropicRequestDeadline, AnthropicHttp, AnthropicHttpFrame, DeepSeekRequest, DeepSeekRequestDelay, DeepSeekRequestDeadline, DeepSeekHttp, DeepSeekHttpFrame, KimiRequest, KimiRequestDelay, KimiRequestDeadline, KimiHttp, KimiHttpFrame, OpenRouterRequest, OpenRouterRequestDelay, OpenRouterRequestDeadline, OpenRouterHttp, OpenRouterHttpFrame, LmStudioRequest, LmStudioRequestDelay, LmStudioRequestDeadline, LmStudioHttp, LmStudioHttpFrame, OrbGenRequest, OrbGenRequestDelay, OrbGenRequestDeadline, OrbGenHttp, OrbGenHttpFrame, MasarRequest, MasarRequestDelay, MasarRequestDeadline, MasarHttp, MasarHttpFrame, OrbRunner, GateRunner, GitRunner, PnpmRunner, BehaviorSearch, CatalogVectors, CvTexts, CvSources, CvResolve, CvStore, CvWrite, CvQuantize, CvF32, CvSig6, CvBigCmp, CvDelay, ResolveLlmOrShared, ResolveLlmOrOwn, ResolveLlmOaShared, ResolveLlmOaOwn, ResolveLlmLm, ResolveLlmLmAt, ResolveOrSharedWait, ResolveOrSharedRequest, ResolveOrSharedHttp, ResolveOrOwnWait, ResolveOrOwnRequest, ResolveOrOwnHttp, ResolveOaSharedWait, ResolveOaSharedRequest, ResolveOaSharedHttp, ResolveOaOwnWait, ResolveOaOwnRequest, ResolveOaOwnHttp, ResolveLmWait, ResolveLmAtWait, ResolveLmRequest, ResolveLmAtRequest, ResolveLmHttp, ResolveLmAtHttp
+}

@@ -1,0 +1,152 @@
+Request: a plant care list. Each plant has a name, the room it is in, and a watering status: thirsty, ok or overwatered (ok by default). Start with three sample plants. The page /plants shows a band of headline figures (for example "3 plants", "1 thirsty") above the list of plants. Write no state machine by hand: compose the two behaviors below.
+
+File: plant-care.lolo (new; it does not exist yet). One orbital, PlantCareOrbital.
+
+Entity: Plant, persistent (table plant_care_plants) and kept in the browser, with id, name, room and status, and the three sample plants as instances. A second entity, PlantCareView, is runtime only and has just an id; the figures band and the page bind to it.
+
+Behaviors to reuse:
+- Browse, from "std/behaviors/std-browse". Its trait Browse.traits.BrowseItemBrowse lists rows of an entity; bind it to Plant. Settings: browseLook (use feed), bodySearch (use false), fields (one entry per shown field: name, label, variant; the status field uses variant badge and labels, a map from each value to the words shown).
+- StatBand, from "std/behaviors/std-stat-band". Its trait StatBand.traits.StatBandRender shows a heading over a row of figures; bind it to PlantCareView. Settings: heading (string), items (a list of { value, label }, both strings).
+
+Format for composing a behavior: import it inside the orbital, then bind one of its traits to your entity and set its settings, like this (from another program):
+    uses Browse from "std/behaviors/std-browse"
+
+    trait MyOrders = Browse.traits.BrowseItemBrowse -> OrderRecord {
+      config {
+        browseLook: feed
+        bodySearch: false
+        fields: [{ name: orderedAt, label: Ordered, variant: h4 }, { name: status, label: Status, variant: badge, labels: { pending: "Order placed", shipped: "On its way" } }]
+      }
+    }
+
+Format for a field whose value is one of a few words (from another program):
+    status : "pending" | "shipped" = pending
+
+UI patterns: the page's own trait renders one vertical stack whose children are the two composed traits, the figures first. A composed trait is placed by name, like this:
+    (render-ui main { type: stack, direction: vertical, gap: lg, children: [@trait.First, @trait.Second] })
+
+Checks the result must pass:
+- orb validate reports no errors and no warnings.
+- Plant has name, room and status (thirsty, ok, overwatered; ok by default) and three instances.
+- One trait is composed from BrowseItemBrowse on Plant and shows name, room and status as a badge.
+- One trait is composed from StatBandRender on PlantCareView.
+- The page /plants renders the figures above the list.
+
+Example program written in this language (it shows an entity with sample rows, the page's own traits and the page line; it composes no behavior, so take the composing syntax from the format above):
+app std-orb-docex-tasks [
+  version: "1.0.0",
+  description: "std-orb-docex-tasks — a task manager: stored tasks, a form that adds one, row actions that complete or delete, and a list that reloads after every write."
+]
+orbital TasksOrbital {
+  entity Task [persistent: docex_tasks, browser] {
+    @create none "A program that holds these rows signs no one in, so any visitor may create them."
+    @read none "This program declares no identity entity, so it has no signed-in viewer to scope reads to: every visitor may read these rows."
+    id : string!
+    title : string!
+    done : boolean = false
+    instances [
+      { id: "T-1", title: "Sketch the states", done: true },
+      { id: "T-2", title: "Write the transitions", done: false },
+      { id: "T-3", title: "Run orb validate", done: false }
+    ]
+  }
+
+  trait TaskList -> Task [client] {
+    initial: loading
+
+    state loading {
+      INIT -> loading
+        (fetch Task { limit: 100, emit: { success: TasksLoaded, failure: TasksFailed } })
+        (render-ui main { type: skeleton, variant: list, rows: 3 })
+      TasksLoaded -> ready
+        (emit MOVED { event: "TasksLoaded" })
+        (render-ui main { type: data-list, entity: ?data, itemClickEvent: COMPLETE, fields: [{ name: "title", label: "Task", variant: h3 }, { name: "done", label: "Done", variant: badge, labels: { "true": "Done", "false": "Open" } }], itemActions: [{ label: "Complete", event: COMPLETE, variant: ghost, when: (fn row (not (object/get @row done false))) }, { label: "Delete", event: DELETE, variant: danger }], emptyTitle: "Nothing to do", emptyDescription: "Add a task with the form.", emptyIcon: "check-circle" })
+      TasksFailed -> ready
+        (emit MOVED { event: "TasksFailed" })
+        (render-ui main { type: alert, variant: error, message: ?error })
+    }
+
+    state ready {
+      COMPLETE -> loading
+        (emit MOVED { event: "COMPLETE" })
+        (persist update Task (object/merge ?row { done: true }) { emit: { failure: TasksFailed } })
+        (fetch Task { limit: 100, emit: { success: TasksLoaded, failure: TasksFailed } })
+      DELETE -> loading
+        (emit MOVED { event: "DELETE" })
+        (persist delete Task ?id { emit: { failure: TasksFailed } })
+        (fetch Task { limit: 100, emit: { success: TasksLoaded, failure: TasksFailed } })
+      RELOAD -> loading
+        (emit MOVED { event: "RELOAD" })
+        (fetch Task { limit: 100, emit: { success: TasksLoaded, failure: TasksFailed } })
+    }
+
+    emits {
+      TasksLoaded {
+        data : [Task]!
+      }
+      TasksFailed {
+        error : string
+      }
+      MOVED -> external {
+        event : string!
+      }
+        @description "Each move names the event it took, so the diagram beside the demo can follow it."
+    }
+
+    listens {
+      TaskForm.TASK_ADDED -> RELOAD
+      COMPLETE {
+        id : Task.id!
+        row : Task!
+      }
+      DELETE {
+        id : Task.id!
+      }
+    }
+  }
+
+  trait TaskForm -> Task [client] {
+    initial: editing
+
+    state editing {
+      INIT -> editing
+        (render-ui main { type: form-section, fields: [{ name: "title", label: "title" }], submitEvent: SAVE, mode: create, entity: {} })
+      SAVE -> editing
+        (emit MOVED { event: "SAVE" })
+        (persist create Task ?data { emit: { failure: TaskSaveFailed } })
+        (emit TASK_ADDED)
+        (render-ui main { type: form-section, fields: [{ name: "title", label: "title" }], submitEvent: SAVE, mode: create, entity: {} })
+      TaskSaveFailed -> editing
+        (notify error (str/concat "Couldn't save the task — " (default ?error "")))
+    }
+
+    emits {
+      TASK_ADDED
+        @description "A task was stored."
+      TaskSaveFailed {
+        error : string
+      }
+      MOVED -> external {
+        event : string!
+      }
+        @description "Each move names the event it took, so the diagram beside the demo can follow it."
+    }
+
+    listens {
+      SAVE {
+        data : @entity!
+      }
+    }
+  }
+
+  trait TasksStage -> Task [client] {
+    initial: idle
+
+    state idle {
+      INIT -> idle
+        (render-ui main { type: stack, direction: vertical, gap: lg, children: [@trait.TaskList, @trait.TaskForm] })
+    }
+  }
+
+  page "/tasks" -> TasksStage
+}

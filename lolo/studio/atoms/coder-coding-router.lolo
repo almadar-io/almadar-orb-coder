@@ -1,0 +1,357 @@
+app coder-coding-router [
+  version: "1.0.0",
+  stdio: [err],
+  net: { "127.0.0.1:1234": [tcp] },
+  description: "studio-coding-router — routes a coding request to the coding agent (studio-coding-agent) in one model call and keeps no context. It takes the agent's own FIX_REQUESTED { prompt, file, provider?, model?, scope?, maxRepairs?, create? } and answers the agent's own AGENT_FINISHED, so a composer drives it in the agent's place. One std-llm LLM_EXTRACT call (no tools, the local model server at 127.0.0.1:1234) reads the file name and the request and answers { mode, brief }: mode create writes the file new or changes it (the agent's creator, `create: true`), mode fix only makes it validate. The hand-off is HANDOFF_REQUESTED, the agent's FIX_REQUESTED, whose prompt is the brief, then on the second hand-off the first one's failure code and answer word for word, then the request exactly as it was given; the brief is printed to stderr. The agent's answer (HANDOFF_FINISHED, its AGENT_FINISHED) is the router's answer, with the router's own call added to the figures, unless it failed with a code in `loopBackCodes` (repair turns exhausted, a failed run): then one more LLM_EXTRACT call sees the request, the brief it sent and the agent's declared failure (code and answer, never the agent's conversation), routes once more, and that hand-off's answer is final. The composer wires HANDOFF_REQUESTED to the agent's FIX_REQUESTED and the agent's AGENT_FINISHED to HANDOFF_FINISHED."
+]
+;; @capabilities "route a coding request, one-call router, delegate to a creator or a fixer, retry once on an exhausted or failed agent run, declared result between hand-offs"
+
+uses Llm from "std/behaviors/std-llm"
+uses Req from "std/behaviors/std-http-request"
+uses Http from "std/behaviors/std-http-client"
+uses Frame from "std/behaviors/std-http-frame"
+
+type RouteDecision = { mode : "create" | "fix"!, brief : string!, example : string }
+type RouteCatalogRow = { behavior : string!, description : string }
+type RouteCatalogRows = [RouteCatalogRow]
+type RouteSource = { path : string!, source : string! }
+
+orbital CodingRouterOrbital {
+  config {
+    model : string = "qwen4-35b-a3b"
+      @label "Model"
+      @description "The model the router's call runs on, at the local model server."
+      @tier "policy"
+    basePath : string = "/v1"
+      @label "API path"
+      @tier "infra"
+  }
+
+  entity RouterRun [runtime] {
+    id : string!
+    prompt : string = ""
+    file : string = ""
+    provider : string = ""
+    model : string = ""
+    maxRepairs : number = 2
+    create : boolean = false
+    mode : string = ""
+    brief : string = ""
+    failure : string = ""
+    tries : number = 0
+    attempts : number = 0
+    promptTokens : number = 0
+    completionTokens : number = 0
+    modelCalls : number = 0
+    toolCalls : number = 0
+    schema : string @description "The routing call's answer schema, with the listed examples as the enum of example." = ""
+    examples : [RouteCatalogRow] = []
+    example : string = ""
+  }
+
+  trait Router -> RouterRun [optimistic] {
+    config {
+      defaultModel : string = @config.model
+        @label "Model when the request names none"
+        @tier "policy"
+      instructions : string = "You route a coding request to an agent that writes Almadar .lolo programs. Choose mode create when the file must be written new or the request adds or changes something in it; choose mode fix when the file only has to validate again. Write the brief in one to three sentences: what to do and what must hold when it is done. The agent receives the request itself after your brief, every example and format in it included, so never copy them. Answer only the JSON object."
+        @label "Routing instructions"
+        @description "The system prompt of the routing call."
+        @tier "policy"
+      examples : [string] = ["coder/coder-docex-tasks", "coder/coder-docex-library", "coder/coder-docex-picker", "coder/coder-docex-notes", "coder/coder-docex-expense", "coder/coder-docex-dashboard", "coder/coder-docex-counter", "coder/coder-docex-stopwatch", "coder/coder-docex-thermostat", "coder/coder-docex-relay", "coder/coder-docex-greeting"]
+        @label "Example programs"
+        @description "The worked examples a create may carry; the routing call picks the one closest to the request and its source goes into the hand-off."
+        @tier "policy"
+      examplesFolder : [string] = ["coder/examples"]
+        @label "Where the examples are listed"
+        @description "The registry folders whose catalog rows describe the examples."
+        @tier "infra"
+      loopBackCodes : [string] = ["repairs-exhausted", "due-missed", "context_full", "output-cut", "steps-exhausted"]
+        @label "Codes that route once more"
+        @description "The agent failure codes after which the router routes once more with what failed; any other failure, and any failure of the second hand-off, is final."
+        @tier "policy"
+    }
+    initial: idle
+
+    state idle {
+      INIT -> idle
+      FINISH -> idle
+        (emit AGENT_FINISHED { status: ?status, body: ?body, code: ?code, file: @entity.file, provider: @entity.provider, model: @entity.model, attempts: @entity.attempts, maxRepairs: @entity.maxRepairs, promptTokens: @entity.promptTokens, completionTokens: @entity.completionTokens, modelCalls: @entity.modelCalls, toolCalls: @entity.toolCalls })
+      FIX_REQUESTED -> listing
+        (set @entity.prompt ?prompt)
+        (set @entity.file ?file)
+        (set @entity.provider (default ?provider "lmstudio"))
+        (set @entity.model (default ?model @config.defaultModel))
+        (set @entity.maxRepairs (default ?maxRepairs 2))
+        (set @entity.create (default ?create false))
+        (set @entity.mode "")
+        (set @entity.brief "")
+        (set @entity.failure "")
+        (set @entity.tries 0)
+        (set @entity.attempts 0)
+        (set @entity.promptTokens 0)
+        (set @entity.completionTokens 0)
+        (set @entity.modelCalls 0)
+        (set @entity.toolCalls 0)
+        (set @entity.example "")
+        (behavior/catalog { paths: @config.examplesFolder, exposure: [] } { traits: false, emit: { success: EXAMPLES_LISTED, failure: EXAMPLES_UNLISTED } })
+      USAGE -> idle
+    }
+
+    state listing {
+      INIT -> listing
+      EXAMPLES_UNLISTED -> idle
+        (emit FINISH { status: 500, code: "examples-unread", body: (str/concat "the example programs could not be listed: " ?error) })
+      EXAMPLES_LISTED -> routing
+        (let ((none : RouteCatalogRows []))
+        (let ((rows : RouteCatalogRows (array/filter (default (as ?result RouteCatalogRows) @none) (fn r (array/includes @config.examples @r.behavior))))
+              (sch (json/stringify { type: "object", properties: { mode: { type: "string", enum: ["create", "fix"] }, brief: { type: "string" }, example: { type: "string", enum: (array/concat [""] (array/map @rows (fn r @r.behavior))) } }, required: ["mode", "brief", "example"], additionalProperties: false })))
+          (do
+            (set @entity.examples @rows)
+            (set @entity.schema @sch)
+            (emit LLM_EXTRACT { text: (str/concat "File: " @entity.file (if @entity.create " (it may not exist yet)" "") "\n\nRequest:\n" @entity.prompt "\n\nExample programs (on a create, set example to the one closest to the request; on a fix, set it to \"\"):\n" (str/join (array/map @rows (fn r (str/concat "- " @r.behavior ": " (default @r.description "")))) "\n")), schema: @sch, systemPrompt: @config.instructions, temperature: 0, model: @entity.model, key: "route" }))))
+    }
+
+    state routing {
+      INIT -> routing
+      USAGE -> routing
+        (set @entity.promptTokens (+ @entity.promptTokens (default ?inputTokens 0)))
+        (set @entity.completionTokens (+ @entity.completionTokens (default ?outputTokens 0)))
+      EXTRACTED -> fetching when (and (!= (json/parse ?json RouteDecision) null) (= (object/get (json/parse ?json RouteDecision) "mode" "") "create") (!= (default (object/get (json/parse ?json RouteDecision) "example" "") "") ""))
+        (let ((d (json/parse ?json RouteDecision)))
+          (do
+            (set @entity.modelCalls (+ @entity.modelCalls 1))
+            (set @entity.mode @d.mode)
+            (set @entity.brief @d.brief)
+            (set @entity.example (default @d.example ""))
+            (behavior/source { behavior: (default @d.example "") } { file: true, emit: { success: EXAMPLE_READ, failure: EXAMPLE_UNREAD } })))
+      EXTRACTED -> delegating when (and (!= (json/parse ?json RouteDecision) null) (not (and (= (object/get (json/parse ?json RouteDecision) "mode" "") "create") (!= (default (object/get (json/parse ?json RouteDecision) "example" "") "") ""))))
+        (let ((d (json/parse ?json RouteDecision)))
+          (do
+            (set @entity.modelCalls (+ @entity.modelCalls 1))
+            (set @entity.mode @d.mode)
+            (set @entity.brief @d.brief)
+            (emit HANDOFF_REQUESTED { prompt: (str/concat @d.brief (if (= @entity.failure "") "" (str/concat "\n\n--- The earlier hand-off failed " @entity.failure)) "\n\n--- The request as it was given ---\n" @entity.prompt), file: @entity.file, provider: @entity.provider, model: @entity.model, scope: [@entity.file], maxRepairs: @entity.maxRepairs, create: (= @d.mode "create") })
+            (emit HANDOFF_LOG { mode: @d.mode, brief: @d.brief })))
+      EXTRACTED -> idle when (= (json/parse ?json RouteDecision) null)
+        (set @entity.modelCalls (+ @entity.modelCalls 1))
+        (emit FINISH { status: 500, code: "route-unreadable", body: (str/concat "the router's answer is not a route: " ?json) })
+      ROUTE_FAILED -> idle
+        (emit FINISH { status: 500, code: "route-failed", body: (str/concat "the routing call failed: " ?message) })
+    }
+
+    state fetching {
+      INIT -> fetching
+      USAGE -> fetching
+        (set @entity.promptTokens (+ @entity.promptTokens (default ?inputTokens 0)))
+        (set @entity.completionTokens (+ @entity.completionTokens (default ?outputTokens 0)))
+      EXAMPLE_UNREAD -> idle
+        (emit FINISH { status: 500, code: "example-unread", body: (str/concat "the example program " @entity.example " could not be read: " ?error) })
+      EXAMPLE_READ -> delegating
+        (let ((src : RouteSource (default (as ?result RouteSource) { path: "", source: "" })))
+          (do
+            (emit HANDOFF_REQUESTED { prompt: (str/concat @entity.brief "\n\n--- An example program in this language (" @entity.example "; adapt it, do not copy what the request does not ask for) ---\n" @src.source (if (= @entity.failure "") "" (str/concat "\n\n--- The earlier hand-off failed " @entity.failure)) "\n\n--- The request as it was given ---\n" @entity.prompt), file: @entity.file, provider: @entity.provider, model: @entity.model, scope: [@entity.file], maxRepairs: @entity.maxRepairs, create: true })
+            (emit HANDOFF_LOG { mode: @entity.mode, brief: (str/concat @entity.brief " [example " @entity.example "]") })))
+    }
+
+    state delegating {
+      INIT -> delegating
+      USAGE -> delegating
+      HANDOFF_LOG -> delegating
+        (os/stderr-write (bytes/from-string (str/concat "⇢ route " (+ @entity.tries 1) " (" ?mode "): " ?brief "\n")))
+      HANDOFF_FINISHED -> routing when (and (!= ?status 200) (< @entity.tries 1) (array/includes @config.loopBackCodes ?code))
+        (set @entity.tries (+ @entity.tries 1))
+        (set @entity.failure (str/concat "(" ?code "):\n" ?body))
+        (set @entity.attempts (+ @entity.attempts ?attempts))
+        (set @entity.promptTokens (+ @entity.promptTokens ?promptTokens))
+        (set @entity.completionTokens (+ @entity.completionTokens ?completionTokens))
+        (set @entity.modelCalls (+ @entity.modelCalls ?modelCalls))
+        (set @entity.toolCalls (+ @entity.toolCalls ?toolCalls))
+        (emit LLM_EXTRACT { text: (str/concat "File: " @entity.file (if @entity.create " (it may not exist yet)" "") "\n\nRequest:\n" @entity.prompt "\n\nYour earlier hand-off (mode " @entity.mode "):\n" @entity.brief "\n\nIt failed (" ?code "): " ?body "\n\nRoute it once more: write a new brief, and switch mode if that would help.\n\nExample programs (on a create, set example to the one closest to the request; on a fix, set it to \"\"):\n" (str/join (array/map @entity.examples (fn r (str/concat "- " @r.behavior ": " (default @r.description "")))) "\n")), schema: @entity.schema, systemPrompt: @config.instructions, temperature: 0, model: @entity.model, key: "route" })
+      HANDOFF_FINISHED -> idle when (not (and (!= ?status 200) (< @entity.tries 1) (array/includes @config.loopBackCodes ?code)))
+        (set @entity.attempts (+ @entity.attempts ?attempts))
+        (set @entity.promptTokens (+ @entity.promptTokens ?promptTokens))
+        (set @entity.completionTokens (+ @entity.completionTokens ?completionTokens))
+        (set @entity.modelCalls (+ @entity.modelCalls ?modelCalls))
+        (set @entity.toolCalls (+ @entity.toolCalls ?toolCalls))
+        (emit FINISH { status: ?status, code: ?code, body: ?body })
+    }
+
+    emits {
+      LLM_EXTRACT {
+        text : string!
+        schema : string!
+        systemPrompt : string!
+        temperature : number!
+        model : string!
+        key : string!
+      }
+        @description "Ask the router's std-llm instance for the route."
+        @tier "internal"
+      FINISH {
+        status : number!
+        code : string!
+        body : string!
+      }
+        @tier "internal"
+      HANDOFF_LOG {
+        mode : string!
+        brief : string!
+      }
+        @tier "internal"
+      HANDOFF_REQUESTED -> external {
+        prompt : string!
+        file : string!
+        provider : string!
+        model : string!
+        scope : [string]!
+        maxRepairs : number!
+        create : boolean!
+      }
+        @description "Hand the work to the coding agent: the brief followed by the request as it was given; wire it to the agent's FIX_REQUESTED."
+      AGENT_FINISHED -> external {
+        status : number!
+        body : string!
+        code : string!
+        file : string!
+        provider : string!
+        model : string!
+        attempts : number!
+        maxRepairs : number!
+        promptTokens : number!
+        completionTokens : number!
+        modelCalls : number!
+        toolCalls : number!
+      }
+        @description "The request ended: the final hand-off's status, code and answer, with the router's calls and every hand-off's figures together."
+    }
+
+    listens {
+      FIX_REQUESTED -> input {
+        prompt : string!
+        file : string!
+        provider : string?
+        model : string?
+        scope : [string]?
+        maxRepairs : number?
+        instructions : string?
+        create : boolean?
+      }
+        @description "Route one coding request on one .lolo file, as the coding agent's own FIX_REQUESTED."
+      HANDOFF_FINISHED {
+        status : number!
+        body : string!
+        code : string!
+        file : string!
+        provider : string!
+        model : string!
+        attempts : number!
+        maxRepairs : number!
+        promptTokens : number!
+        completionTokens : number!
+        modelCalls : number!
+        toolCalls : number!
+      }
+        @description "The coding agent answered a hand-off (its AGENT_FINISHED)."
+      RouteLlm.LLM_EXTRACT_RESULT -> EXTRACTED
+      RouteLlm.LLM_FAILED -> ROUTE_FAILED
+      RouteLlm.LLM_USAGE_REPORTED -> USAGE
+      EXTRACTED {
+        json : string!
+        key : string
+      }
+      EXAMPLES_LISTED {
+        result : SExpr!
+      }
+        @description "behavior/catalog: the rows of the examples folder."
+      EXAMPLES_UNLISTED {
+        error : string!
+      }
+      EXAMPLE_READ {
+        result : SExpr!
+      }
+        @description "behavior/source: the chosen example's path and source."
+      EXAMPLE_UNREAD {
+        error : string!
+      }
+      ROUTE_FAILED {
+        code : string
+        message : string!
+      }
+      USAGE {
+        provider : string!
+        model : string!
+        action : string!
+        inputTokens : number
+        outputTokens : number
+      }
+    }
+  }
+
+  trait RouteLlm = Llm.traits.LlmClient {
+    config {
+      replayReasoning: false
+      contextTokens: 32768
+      contextReserve: 6144
+      provider: lmstudio
+      basePath: @config.basePath
+      model: @config.model
+    }
+    listens {
+      Router.LLM_EXTRACT -> LLM_EXTRACT
+      RouteRequest.HTTP_RESULT -> LLM_CHAT_WIRE_RESULT
+      RouteRequest.HTTP_REQUEST_FAILED -> LLM_CHAT_WIRE_FAILED
+      RouteRequest.HTTP_REQUEST_REFUSED -> LLM_CHAT_WIRE_REFUSED
+      RouteHttp.HTTP_STREAM_EVENT -> LLM_CHAT_WIRE_STREAM
+    }
+  }
+
+  trait RouteRequest = Req.traits.HttpRequest {
+    listens {
+      RouteRequestDelay.ELAPSED -> RETRY_ELAPSED
+      RouteRequestDeadline.ELAPSED -> TIMEOUT_ELAPSED
+      RouteLlm.LLM_CHAT_WIRE -> HTTP_REQUEST
+      RouteLlm.LLM_CHAT_WIRE_CANCEL -> HTTP_REQUEST_CANCEL
+      RouteHttp.HTTP_REPLIED -> HTTP_REPLIED
+      RouteHttp.HTTP_FAILED -> HTTP_FAILED
+    }
+  }
+
+  trait RouteRequestDelay = Req.traits.RequestDelay {
+    listens {
+      RouteRequest.RETRY_WAIT -> START
+      RouteRequest.RETRY_STOP -> CANCEL
+    }
+  }
+
+  trait RouteRequestDeadline = Req.traits.RequestDeadline {
+    listens {
+      RouteRequest.TIMEOUT_START -> START
+      RouteRequest.TIMEOUT_STOP -> CANCEL
+    }
+  }
+
+  trait RouteHttpFrame = Frame.traits.HttpFrame {
+    listens {
+      RouteHttp.HC_FRAME -> FRAME_RUN
+    }
+  }
+
+  trait RouteHttp = Http.traits.HttpClient {
+    config {
+      host: "127.0.0.1"
+      port: 1234
+      tls: false
+      serverName: "127.0.0.1"
+    }
+    listens {
+      RouteRequest.HTTP_SEND -> HTTP_SEND
+      RouteRequest.HTTP_CANCEL -> HTTP_CANCEL
+      RouteHttpFrame.FRAME_EVENT -> HC_FRAME_EVENT
+      RouteHttpFrame.FRAME_DRAINED -> HC_DRAINED
+      RouteHttpFrame.FRAME_FAILED -> HC_FRAME_FAILED
+    }
+  }
+
+  page boot as CodingRouterStart -> Router, RouteLlm, RouteRequest, RouteRequestDelay, RouteRequestDeadline, RouteHttpFrame, RouteHttp
+}

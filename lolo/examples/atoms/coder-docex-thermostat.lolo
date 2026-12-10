@@ -1,0 +1,79 @@
+app coder-docex-thermostat [
+  version: "1.0.0",
+  description: "std-orb-docex-thermostat — two traits in one orbital: one guards and emits, the other listens and reacts."
+]
+orbital ThermostatOrbital {
+  entity Thermostat [runtime, shared] {
+    id : string!
+    target : number = 21
+  }
+
+  trait ThermostatView -> Thermostat [client] {
+    initial: idle
+
+    state idle {
+      INIT -> idle
+        (render-ui main { type: stack, direction: vertical, gap: md, align: center, children: [@trait.Dial, @trait.Status] })
+    }
+  }
+
+  trait Dial -> Thermostat [client] {
+    initial: idle
+
+    state idle {
+      INIT -> idle
+        (render-ui main { type: stack, direction: horizontal, gap: md, align: center, children: [
+          { type: button, label: "Colder", action: DOWN, variant: secondary },
+          { type: typography, content: (str/concat @entity.target " °C"), variant: h2, as: p },
+          { type: button, label: "Warmer", action: UP, variant: secondary }
+        ] })
+      UP -> idle when (< @entity.target 28)
+        (emit MOVED { event: "UP" })
+        (set @entity.target (+ @entity.target 1))
+        (emit TARGET_CHANGED { target: @entity.target })
+      DOWN -> idle when (> @entity.target 16)
+        (emit MOVED { event: "DOWN" })
+        (set @entity.target (- @entity.target 1))
+        (emit TARGET_CHANGED { target: @entity.target })
+    }
+
+    emits {
+      TARGET_CHANGED {
+        target : number!
+      }
+        @description "The target temperature moved."
+      MOVED -> external {
+        event : string!
+      }
+        @description "Each move names the event it took, so the diagram beside the demo can follow it."
+    }
+  }
+
+  trait Status -> Thermostat [client] {
+    initial: watching
+
+    state watching {
+      INIT -> watching
+        (render-ui main { type: typography, content: "Set a temperature between 16 and 28 °C.", variant: body, color: muted })
+      SHOW -> watching
+        (emit MOVED { event: "SHOW" })
+        (render-ui main { type: badge, label: (if (> ?target 23) "Heating up" (if (< ?target 19) "Cooling down" "Comfortable")), variant: (if (> ?target 23) warning (if (< ?target 19) info success)) })
+    }
+
+    emits {
+      MOVED -> external {
+        event : string!
+      }
+        @description "Each move names the event it took, so the diagram beside the demo can follow it."
+    }
+
+    listens {
+      Dial.TARGET_CHANGED -> SHOW
+      SHOW {
+        target : number!
+      }
+    }
+  }
+
+  page "/thermostat" -> ThermostatView
+}

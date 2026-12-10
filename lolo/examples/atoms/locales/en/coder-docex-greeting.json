@@ -1,0 +1,5 @@
+{
+  "hello": "Hello from Orb",
+  "cities": "{{n}} cities, seeded in your language",
+  "city": "City"
+}

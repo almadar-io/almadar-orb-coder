@@ -1,0 +1,22 @@
+Request: add a priority to each task. Each task is low, normal or high, normal by default, and the list of open tasks shows the priority next to the task's title.
+
+File: talk-task-board.lolo (it exists and validates; change only what the request needs).
+
+Where: the entity TalkTask (around line 12). The open tasks are the DataList in trait TalkTaskOpen (around line 83); the finished tasks' DataList in trait TalkTaskDone does not change.
+
+Format: a field whose value is one of a few words is written like this one from another program:
+    status : "pending" | "shipped" = pending
+Each field of that DataList is one block in its `fields` list, between `}, {`, like this existing one:
+        }, {
+          name: createdByName
+          label: "Created by"
+          icon: user
+          variant: small
+        }]}
+A badge is `variant: badge`.
+
+Checks the result must pass:
+- orb validate reports no errors and no warnings.
+- TalkTask has priority, one of low, normal or high, normal by default.
+- The open tasks' list shows priority next to the title.
+- Nothing else in the file changes.

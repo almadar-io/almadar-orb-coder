@@ -1,0 +1,62 @@
+app coder-docex-stopwatch [
+  version: "1.0.0",
+  description: "std-orb-docex-stopwatch — a tick: a periodic effect that runs only while the trait is in the running state."
+]
+orbital StopwatchOrbital {
+  entity Stopwatch [runtime] {
+    id : string!
+    seconds : number = 0
+  }
+
+  trait Timing -> Stopwatch [client] {
+    initial: stopped
+
+    state stopped {
+      INIT -> stopped
+        (render-ui main { type: stack, direction: horizontal, gap: md, align: center, children: [
+          { type: typography, content: (str/concat @entity.seconds " s"), variant: h2, as: p },
+          { type: button, label: "Start", action: START, variant: primary },
+          { type: button, label: "Reset", action: RESET, variant: ghost }
+        ] })
+      START -> running
+        (emit MOVED { event: "START" })
+        (render-ui main { type: stack, direction: horizontal, gap: md, align: center, children: [
+          { type: typography, content: (str/concat @entity.seconds " s"), variant: h2, as: p },
+          { type: button, label: "Stop", action: STOP, variant: secondary }
+        ] })
+      RESET -> stopped
+        (emit MOVED { event: "RESET" })
+        (set @entity.seconds 0)
+    }
+
+    state running {
+      INIT -> stopped
+        (render-ui main { type: stack, direction: horizontal, gap: md, align: center, children: [
+          { type: typography, content: (str/concat @entity.seconds " s"), variant: h2, as: p },
+          { type: button, label: "Start", action: START, variant: primary },
+          { type: button, label: "Reset", action: RESET, variant: ghost }
+        ] })
+      STOP -> stopped
+        (emit MOVED { event: "STOP" })
+        (render-ui main { type: stack, direction: horizontal, gap: md, align: center, children: [
+          { type: typography, content: (str/concat @entity.seconds " s"), variant: h2, as: p },
+          { type: button, label: "Start", action: START, variant: primary },
+          { type: button, label: "Reset", action: RESET, variant: ghost }
+        ] })
+    }
+
+    emits {
+      MOVED -> external {
+        event : string!
+      }
+        @description "Each move names the event it took, so the diagram beside the demo can follow it."
+    }
+
+    ticks {
+      second every 1s when (= state "running")
+        (set @entity.seconds (+ @entity.seconds 1))
+    }
+  }
+
+  page "/stopwatch" -> Timing
+}

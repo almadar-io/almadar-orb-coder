@@ -1,0 +1,42 @@
+app coder-docex-counter [
+  version: "1.0.0",
+  description: "std-orb-docex-counter — the smallest complete orbital: one entity, one trait with one state, three buttons and a closed circuit."
+]
+orbital CounterOrbital {
+  entity Counter [runtime] {
+    id : string!
+    count : number = 0
+  }
+
+  trait Counting -> Counter [client] {
+    initial: ready
+
+    state ready {
+      INIT -> ready
+        (render-ui main { type: stack, direction: horizontal, gap: md, align: center, children: [
+          { type: button, label: "−", action: DECREMENT, variant: secondary, aria-label: "Decrease" },
+          { type: typography, content: @entity.count, variant: h2, as: p },
+          { type: button, label: "+", action: INCREMENT, variant: primary, aria-label: "Increase" },
+          { type: button, label: "Reset", action: RESET, variant: ghost }
+        ] })
+      INCREMENT -> ready
+        (emit MOVED { event: "INCREMENT" })
+        (set @entity.count (+ @entity.count 1))
+      DECREMENT -> ready
+        (emit MOVED { event: "DECREMENT" })
+        (set @entity.count (- @entity.count 1))
+      RESET -> ready
+        (emit MOVED { event: "RESET" })
+        (set @entity.count 0)
+    }
+
+    emits {
+      MOVED -> external {
+        event : string!
+      }
+        @description "Each move names the event it took, so the diagram beside the demo can follow it."
+    }
+  }
+
+  page "/counter" -> Counting
+}

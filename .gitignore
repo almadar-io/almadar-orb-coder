@@ -1,0 +1,17 @@
+node_modules/
+build/
+dist/client/__/
+.site/
+.env
+.env.*
+!.env.example
+*.log
+.DS_Store
+.orbital/
+.claude/
+AGENTS.md
+CLAUDE.md
+Almadar_Gaps.md
+workspace/*
+!workspace/.gitkeep
+data/

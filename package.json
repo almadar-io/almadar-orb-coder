@@ -1,0 +1,44 @@
+{
+  "name": "@almadar/orb-coder",
+  "version": "1.0.0",
+  "description": "Orb Coder: describe a small app, or hand it a .lolo program that no longer validates, and a coding agent on your own model writes or repairs it until orb validate reports 0 errors and 0 warnings. A .lolo program served by Orb.",
+  "type": "module",
+  "license": "FSL-1.1-ALv2",
+  "homepage": "https://coder.almadar.io",
+  "files": [
+    "lolo",
+    "dist",
+    "static",
+    "scripts",
+    "docker",
+    "Dockerfile",
+    "docker-compose.yml",
+    ".env.example",
+    "README.md",
+    "LICENSE"
+  ],
+  "orb": {
+    "prefix": "coder",
+    "source": "lolo",
+    "language": "^1.7"
+  },
+  "scripts": {
+    "setup": "node scripts/setup.mjs",
+    "sync": "node scripts/sync-behaviors.mjs",
+    "build": "node scripts/build-app.mjs --organism lolo/coder/organisms/coder.lolo --out dist/client --program dist/app.orb",
+    "start": "sh scripts/start-app.sh"
+  },
+  "peerDependencies": {
+    "@almadar/std": "^17.6.0"
+  },
+  "devDependencies": {
+    "@almadar/core": "^11.8.0",
+    "@almadar/orb": "^19.6.0",
+    "@almadar/std": "^17.6.0"
+  },
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org",
+    "access": "public"
+  },
+  "packageManager": "pnpm@10.30.3"
+}

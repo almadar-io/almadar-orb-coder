@@ -1,0 +1,32 @@
+app coding-agent-spec [
+  version: "1.0.0",
+  description: "Design contract for the terminal coding agent (`orb agent -p \"<prompt>\" <file.lolo>`): a std-agent-tool-loop conversation whose tools read and write project .lolo files and run an allowlisted command (orb, git, pnpm) only after the viewer approves it, and, after every reply, `orb validate --json` on the file, whose errors and warnings go back to the conversation verbatim until it reports 0 errors and 0 warnings. A run that validates answers its summary (status 200, exit 0); one that gives up answers the reason (status 500, exit 1); a call without a prompt and a file answers the usage (status 400, exit 2)."
+]
+
+orbital CodingAgentSpec {
+  expects config { provider : "openai" | "anthropic" | "deepseek" | "kimi" | "openrouter" | "orbgen" | "masar" | "lmstudio" = openai  model : string = "gpt-4o"  maxSteps : number = 30  maxRepairs : number = 2  commands : [string] = ["orb", "git", "pnpm"] }
+  expects entity CodingRun [runtime] {
+    id : string!
+    prompt : string
+    file : string
+    attempts : number
+    summary : string
+  }
+  expects trait CodingAgent {
+    state idle
+    state working
+    state checking
+    emits {
+      AGENT_ANSWERED { status : number!  body : string! }
+    }
+  }
+  expects trait CodingTools {
+    state ready
+    state awaitingApproval
+    state running
+    emits {
+      REQUEST { id : string! }
+    }
+  }
+  expects page "/coding-agent" -> CodingAgent, CodingTools
+}

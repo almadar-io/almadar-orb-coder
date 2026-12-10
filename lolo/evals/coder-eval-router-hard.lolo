@@ -1,0 +1,239 @@
+app coder-eval-router-hard [
+  version: "1.0.0",
+  inbound: ["cli-agent"],
+  description: "eval-router-hard — router evals, hard tier: a bare create with repair turns, a fix with two breaks and a fix with three. Run it from the eval work folder, a directory outside the repository holding `node_modules` (links to @almadar/core, @almadar/std and @almadar-io/behaviors), with AGENT_EVALS_CASES naming this folder's `cases` directory: `cd ~/.almadar/agent-evals && AGENT_EVALS_CASES=<behaviors/lolo>/studio/evals/cases orb run <behaviors/lolo>/studio/evals/eval-router-hard.lolo`. Each case's file is written under agent-evals/<case id>/, every case prints its scorecard line, and the run ends with how many cases passed.",
+  exec: [env ORB_BIN, "orb", "git", "pnpm"],
+  env: ["PATH", "HOME", "ORB_BIN", "ALMADAR_VECTORS_DIR", "EMBEDDING_PROVIDER", "EMBEDDING_API_KEY", "OPENAI_API_KEY", "OPEN_ROUTER_API_KEY", "EMBEDDING_MODEL", "LMSTUDIO_EMBEDDING_MODEL", "LMSTUDIO_HOST", "AGENT_EVALS_CASES"],
+  stdio: [out, err],
+  fs: { cwd: "**": [read, write, create, remove, meta], "~/.orb/node_modules/**": [read], "~/.almadar/sidecars/**": [read], "~/.almadar/vectors/**": [read, write, remove, create], env ALMADAR_VECTORS_DIR: "**": [read, write, remove, create], env AGENT_EVALS_CASES: "**": [read] },
+  net: { "127.0.0.1:1234": [tcp], "api.anthropic.com:443": [tcp], "api.deepseek.com:443": [tcp], "api.moonshot.ai:443": [tcp], "api.openai.com:443": [tcp], "openrouter.ai:443": [tcp] }
+]
+;; @exposure internal
+
+uses Coding from "coder/coder-coding-agent"
+uses Evals from "coder/coder-agent-evals"
+uses Routing from "coder/coder-coding-router"
+
+orbital Agent = Coding.orbitals.CodingAgentOrbital {
+  omit { LlmOrbGen, OrbGenRequest, OrbGenRequestDelay, OrbGenRequestDeadline, OrbGenHttpFrame, OrbGenHttp, LlmMasar, MasarRequest, MasarRequestDelay, MasarRequestDeadline, MasarHttpFrame, MasarHttp }
+
+  config {
+    provider: lmstudio
+    basePath: "/v1"
+    openRouterQuantizations: ["fp8", "bf16", "fp16"]
+  }
+
+  traits {
+    CodingTools {
+      config {
+        autoApprove: ["orb validate", "orb reference"]
+        unlisted: refuse
+      }
+    }
+    AgentTools {
+      config {
+        caller: process
+      }
+    }
+    CodingAgent {
+      config {
+        composerModelText: true
+      }
+
+      listens {
+        Route.Router.HANDOFF_REQUESTED -> FIX_REQUESTED
+        AGENT_CALLED -> inbound "cli-agent" answers AGENT_ANSWERED {
+          headers : Map string string
+          rawBody : string!
+        }
+          @description "Run `orb agent [--provider <p>] [--model <m>] -p \"<prompt>\" <file.lolo>`: the tool loop edits the file until it validates."
+          @synonyms "orb agent, coding agent, edit a program from a prompt, repair a program"
+        FIX_REQUESTED -> input {
+          prompt : string!
+          file : string!
+          provider : string?
+          model : string?
+          scope : [string]?
+          maxRepairs : number?
+          instructions : string?
+          create : boolean?
+        }
+          @description "Run the agent on one .lolo file from a composer (a page or an eval) instead of the command line: same tools, gate and answer, the file resolved under the working directory, which the composer sets first (os/chdir; a program run by `orb run` starts with none). `create: true` runs it as the creator (createInstructions and the createDueWithin budget, as `--create`)."
+          @synonyms "fix this file, run the coding agent, repair a program"
+        CodingAgent.AGENT_ANSWERED -> ANSWERED
+        ANSWERED {
+          status : number!
+          body : string!
+          code : string!
+        }
+        ArgsCli.ARGS_PARSED -> ARGS_DONE
+        AgentTools.ASSISTANT_REPLIED -> REPLIED
+        AgentTools.ASSISTANT_REPLY_FAILED -> REPLY_FAILED
+        GateRunner.CLI_DONE -> GATE_DONE
+        GateRunner.CLI_FAILED -> GATE_FAILED
+        ARGS_DONE {
+          stage : string!
+          flags : Map string [string]!
+          positionals : [string]!
+          errors : [string]!
+          words : [string]!
+        }
+        REPLIED {
+          reply : string
+          steps : [AgentActivity]
+          usage : AgentUsage
+        }
+        REPLY_FAILED {
+          error : string!
+          code : string
+          steps : [AgentActivity]
+        }
+        GATE_DONE {
+          stage : string!
+          exitCode : number!
+          signal : number!
+          stdout : string!
+          stdoutBytes : bytes!
+          stderr : string!
+        }
+        GATE_FAILED {
+          stage : string!
+          error : string!
+          code : string!
+        }
+      }
+    }
+  }
+}
+
+orbital Route = Routing.orbitals.CodingRouterOrbital {
+  traits {
+    Router {
+      listens {
+        Run.AgentEvalDriver.FIX_REQUESTED -> FIX_REQUESTED
+        Agent.CodingAgent.AGENT_FINISHED -> HANDOFF_FINISHED
+        FIX_REQUESTED -> input {
+          prompt : string!
+          file : string!
+          provider : string?
+          model : string?
+          scope : [string]?
+          maxRepairs : number?
+          instructions : string?
+          create : boolean?
+        }
+          @description "Route one coding request on one .lolo file, as the coding agent's own FIX_REQUESTED."
+        HANDOFF_FINISHED {
+          status : number!
+          body : string!
+          code : string!
+          file : string!
+          provider : string!
+          model : string!
+          attempts : number!
+          maxRepairs : number!
+          promptTokens : number!
+          completionTokens : number!
+          modelCalls : number!
+          toolCalls : number!
+        }
+          @description "The coding agent answered a hand-off (its AGENT_FINISHED)."
+        RouteLlm.LLM_EXTRACT_RESULT -> EXTRACTED
+        RouteLlm.LLM_FAILED -> ROUTE_FAILED
+        RouteLlm.LLM_USAGE_REPORTED -> USAGE
+        EXTRACTED {
+          json : string!
+          key : string
+        }
+        EXAMPLES_LISTED {
+          result : SExpr!
+        }
+          @description "behavior/catalog: the rows of the examples folder."
+        EXAMPLES_UNLISTED {
+          error : string!
+        }
+        EXAMPLE_READ {
+          result : SExpr!
+        }
+          @description "behavior/source: the chosen example's path and source."
+        EXAMPLE_UNREAD {
+          error : string!
+        }
+        ROUTE_FAILED {
+          code : string
+          message : string!
+        }
+        USAGE {
+          provider : string!
+          model : string!
+          action : string!
+          inputTokens : number
+          outputTokens : number
+        }
+      }
+    }
+  }
+}
+
+orbital Run = Evals.orbitals.StudioAgentEvals {
+  traits {
+    AgentEvalDriver {
+      config {
+        runLabel: "router-hard"
+        cases: [
+          { id: "hard-bare-create" kind: "create" file: "reading-list.lolo" prompt: "Write reading-list.lolo, a new Almadar .lolo program: a reading list where each item is a ReadingItem with a title, an author and a done flag, one page lists the items, has a form to add one, and lets you mark an item done." maxRepairs: 3 checks: [{ kind: "field" entity: "ReadingItem" field: "title" }, { kind: "field" entity: "ReadingItem" field: "author" }, { kind: "field" entity: "ReadingItem" field: "done" }, { kind: "persists" entity: "ReadingItem" action: "create" }, { kind: "persists" entity: "ReadingItem" action: "update" }, { kind: "renders" pattern: "form-section" }, { kind: "renders" pattern: "data-list" }, { kind: "page" }] },
+          { id: "hard-fix-plant-two" kind: "fix" file: "plant-care.lolo" start: "fix-plant-care.start.txt" breaks: [{ find: "Browse.traits.BrowseItemBrowse" replace: "Browse.traits.BrowseItemBrows" }, { find: "children: [@trait.PlantStats," replace: "children: [@trait.PlantStat," }] maxRepairs: 3 checks: [{ kind: "composed" entity: "Plant" ref: "Browse.traits.BrowseItemBrowse" }, { kind: "restored" }] prompt: "`plant-care.lolo` no longer validates: `orb validate` reports errors in it. Fix the file so it validates again, changing only what the errors need." },
+          { id: "hard-fix-reading-three" kind: "fix" file: "reading-list.lolo" start: "fix-reading-list.start.txt" breaks: [{ find: "done : boolean = false" replace: "done : boolen = false" }, { find: "(persist create ReadingItem ?data" replace: "(persist create ReadingItm ?data" }, { find: "ReadingItemForm.ITEM_ADDED -> RELOAD" replace: "ReadingItemForm.ITEM_ADDD -> RELOAD" }] maxRepairs: 3 checks: [{ kind: "field" entity: "ReadingItem" field: "done" }, { kind: "persists" entity: "ReadingItem" action: "create" }, { kind: "restored" }] prompt: "`reading-list.lolo` no longer validates: `orb validate` reports errors in it. Fix the file so it validates again, changing only what the errors need." }
+        ]
+      }
+      listens {
+        Route.Router.AGENT_FINISHED -> AGENT_FINISHED
+        AGENT_FINISHED {
+          status : number!
+          body : string!
+          code : string!
+          file : string!
+          provider : string!
+          model : string!
+          attempts : number!
+          maxRepairs : number!
+          promptTokens : number!
+          completionTokens : number!
+          modelCalls : number!
+          toolCalls : number!
+        }
+          @description "The coding agent answered the case."
+        DIR_MADE { }
+        FILE_READY { }
+        START_READ { data : bytes! }
+        AFTER_READ { data : bytes! }
+        BRIEF_READ { data : bytes! }
+        AFTER_FAILED { error : string! }
+        PROGRAM_READ { result : AgentEvalProgram! }
+        PROGRAM_UNREAD { error : string! }
+        ORIGINAL_READ { result : AgentEvalProgram! }
+        ORIGINAL_UNREAD { error : string! }
+        ROW_SAVED { }
+        ROW_FAILED { error : string! }
+        CWD_SET { }
+        CWD_FAILED { error : string! }
+        START_WRITTEN { }
+        StartCheck.CLI_DONE -> START_CHECKED
+        StartCheck.CLI_FAILED -> START_CHECK_FAILED
+        START_CHECKED {
+          stage : string!
+          exitCode : number!
+          signal : number!
+          stdout : string!
+          stdoutBytes : bytes!
+          stderr : string!
+        }
+        START_CHECK_FAILED {
+          stage : string!
+          error : string!
+          code : string!
+        }
+      }
+    }
+  }
+}
