@@ -119,6 +119,11 @@ orbital Agent = Coding.orbitals.CodingAgentOrbital {
   }
 
   traits {
+    AgentFileTools [server] {
+      config {
+        readsInScope: true
+      }
+    }
     CodingTools [server] {
       config {
         autoApprove: ["orb validate", "orb reference"]
