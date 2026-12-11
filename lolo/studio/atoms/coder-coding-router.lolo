@@ -3,6 +3,7 @@ app coder-coding-router [
   stdio: [err],
   net: { "127.0.0.1:1234": [tcp] },
   fs: { cwd: "**": [read, create] },
+  kernel: { "guest": [spawn] },
   description: "studio-coding-router — routes a coding request to the coding agent (studio-coding-agent) in one model call and keeps no context. It takes the agent's own FIX_REQUESTED { prompt, file, provider?, model?, scope?, maxRepairs?, create? } and answers the agent's own AGENT_FINISHED, so a composer drives it in the agent's place. One std-llm LLM_EXTRACT call (no tools, the local model server at 127.0.0.1:1234) reads the file name and the request and answers { mode, brief }: mode create writes the file new or changes it (the agent's creator, `create: true`), mode fix only makes it validate. The hand-off is HANDOFF_REQUESTED, the agent's FIX_REQUESTED, whose prompt is the brief, then on the second hand-off the first one's failure code and answer word for word, then the request exactly as it was given; the brief is printed to stderr. The agent's answer (HANDOFF_FINISHED, its AGENT_FINISHED) is the router's answer, with the router's own call added to the figures, unless it failed with a code in `loopBackCodes` (repair turns exhausted, a failed run): then one more LLM_EXTRACT call sees the request, the brief it sent and the agent's declared failure (code and answer, never the agent's conversation), routes once more, and that hand-off's answer is final. The composer wires HANDOFF_REQUESTED to the agent's FIX_REQUESTED and the agent's AGENT_FINISHED to HANDOFF_FINISHED."
 ]
 ;; @capabilities "route a coding request, one-call router, delegate to a creator or a fixer, retry once on an exhausted or failed agent run, declared result between hand-offs"
@@ -13,11 +14,15 @@ uses Http from "std/behaviors/std-http-client"
 uses Frame from "std/behaviors/std-http-frame"
 uses Session from "std/behaviors/std-agent-session"
 uses Shell from "std/behaviors/std-app-layout"
+uses Guest from "std/behaviors/std-guest-session"
 
 type RouteDecision = { mode : "create" | "fix"!, brief : string!, example : string, file : string }
 type RouteCatalogRow = { behavior : string!, description : string }
 type RouteCatalogRows = [RouteCatalogRow]
 type RouteSource = { path : string!, source : string! }
+type CodingPreviewLazy = { behavior : string! }
+type CodingPreviewProgram = { name : string, orbitals : [orbital]!, lazySource : CodingPreviewLazy? }
+type CodingPreviewRead = { program : CodingPreviewProgram! }
 type NavItem = { label : string!, href : string!, icon : string, badge : string, children : [NavItem], roles : [string] }
 
 orbital CodingRouterOrbital {
@@ -435,6 +440,13 @@ orbital CodingChatOrbital {
     body : string = ""
   }
 
+  entity CodingPreviewDesk [runtime] {
+    id : string!
+    chatId : string = ""
+    phase : "closed" | "reading" | "running" | "empty" | "failed" = "closed"
+    error : string = ""
+  }
+
   trait CodingThread = Session.traits.AgentThread -> AgentMessage {
     listens {
       CodingChatKeeper.ASSISTANT_CHAT_OPENED -> OPEN_CHAT
@@ -461,6 +473,179 @@ orbital CodingChatOrbital {
       placeholder: "Describe a program, or a change to this conversation's program"
       emptyTitle: "What should the agent build?"
       links: []
+      actions: [{ id: "preview", label: "Preview", icon: "play" }]
+    }
+  }
+
+  trait CodingPreview -> CodingPreviewDesk [server] {
+    @description "Runs the conversation's program for its person, answering PREVIEW_SHOWN once per Preview (the panel shows the read in progress itself): the header's Preview reads the file CodingChatFile names, resolves it with program/read and opens it on the guest stage, which runs it in that person's own browser with no host (std-guest-session runs client), so the program reaches no file, network or secret of the server."
+    initial: idle
+
+    state idle {
+      INIT -> idle
+      CHAT_OPENED -> idle
+        (set @entity.chatId (default ?chatId ""))
+      SENT_IN_CHAT -> idle
+        (set @entity.chatId ?chatId)
+      ACTION -> idle when (and (= ?id "preview") (= @entity.chatId ""))
+        (set @entity.phase "empty")
+        (emit PREVIEW_SHOWN { phase: "empty", error: "" })
+      ACTION -> idle when (and (= ?id "preview") (!= @entity.chatId ""))
+        (set @entity.phase "reading")
+        (emit PREVIEW_LOOKUP { chatId: @entity.chatId })
+      ACTION -> idle when (!= ?id "preview")
+      PREVIEW_LOOKUP -> idle
+        (fetch CodingChatFile { filter: (and (= (object/get @entity id) ?chatId) (= (object/get @entity ownerId) @user.id)), limit: 1, emit: { success: FILE_FOUND, failure: FILE_LOST } })
+      FILE_FOUND -> idle when (= (array/len ?data) 0)
+        (set @entity.phase "empty")
+        (emit PREVIEW_SHOWN { phase: "empty", error: "" })
+      FILE_FOUND -> idle when (> (array/len ?data) 0)
+        (os/realpath { anchor: "cwd" path: (default (array/first (array/map ?data (fn r (object/get @r "file")))) "") } { emit: { success: PATH_FOUND, failure: FILE_LOST } })
+      FILE_LOST -> idle
+        (set @entity.phase "failed")
+        (emit PREVIEW_SHOWN { phase: "failed", error: (default ?error "") })
+      PATH_FOUND -> idle
+        (program/read "" { resolve: true, text: false, path: ?path } { emit: { success: PROGRAM_READ, failure: FILE_LOST } })
+      PROGRAM_READ -> idle
+        (set @entity.phase "running")
+        (emit STAGE_SHOW { program: ?result.program })
+        (emit PREVIEW_SHOWN { phase: "running", error: "" })
+      CLOSE -> idle
+        (set @entity.phase "closed")
+        (emit STAGE_CLOSE {})
+        (emit PREVIEW_SHOWN { phase: "closed", error: "" })
+    }
+
+    emits {
+      PREVIEW_LOOKUP {
+        chatId : string!
+      }
+      FILE_FOUND {
+        data : [CodingChatFile]!
+      }
+      FILE_LOST {
+        error : string
+      }
+      PATH_FOUND {
+        path : string!
+      }
+      PROGRAM_READ {
+        result : CodingPreviewRead!
+      }
+      STAGE_SHOW -> internal {
+        program : CodingPreviewProgram!
+      }
+        @description "The conversation's program, resolved, for the guest stage to open."
+      STAGE_CLOSE -> internal { }
+        @description "The preview was closed: the guest ends."
+      PREVIEW_SHOWN -> external {
+        phase : "closed" | "reading" | "running" | "empty" | "failed"!
+        error : string!
+      }
+        @description "Where the preview stands, for the panel that draws it."
+    }
+
+    listens {
+      CodingChatKeeper.ASSISTANT_CHAT_OPENED -> CHAT_OPENED
+      CodingChatKeeper.ASSISTANT_SEND_IN_CHAT -> SENT_IN_CHAT
+      CodingConversation.ASSISTANT_ACTION -> ACTION
+      CodingPreviewPanel.PREVIEW_CLOSED -> CLOSE
+      CHAT_OPENED {
+        chatId : string
+      }
+      SENT_IN_CHAT {
+        chatId : string!
+        message : string!
+        page : string
+      }
+      ACTION {
+        id : string!
+      }
+      CLOSE
+    }
+  }
+
+  trait CodingPreviewPanel -> CodingPreviewDesk [client] {
+    @description "The preview drawer: the running program on the guest stage, a note while it is read, when the conversation has no program yet or when it could not be read, and a close that ends the guest."
+    initial: closed
+
+    state closed {
+      INIT -> closed
+      ASKED -> open when (= ?id "preview")
+        (set @entity.phase "reading")
+        (set @entity.error "")
+        (emit PANEL_DRAW {})
+      ASKED -> closed when (!= ?id "preview")
+      SHOWN -> closed when (= ?phase "closed")
+      SHOWN -> open when (!= ?phase "closed")
+        (set @entity.phase ?phase)
+        (set @entity.error ?error)
+        (emit PANEL_DRAW {})
+    }
+
+    state open {
+      INIT -> closed
+        (render-ui drawer null)
+      SHOWN -> closed when (= ?phase "closed")
+        (render-ui drawer null)
+      SHOWN -> open when (!= ?phase "closed")
+        (set @entity.phase ?phase)
+        (set @entity.error ?error)
+        (emit PANEL_DRAW {})
+      ASKED -> open when (= ?id "preview")
+        (set @entity.phase "reading")
+        (set @entity.error "")
+        (emit PANEL_DRAW {})
+      ASKED -> open when (!= ?id "preview")
+      PANEL_DRAW -> open
+        (render-ui drawer { type: drawer, isOpen: true, modal: false, title: "Preview", position: right, width: "min(720px, 96vw)", closeEvent: PANEL_CLOSE, children: [
+          (if (= @entity.phase "running") @trait.GuestStage
+          (if (= @entity.phase "reading") { type: skeleton, variant: card, rows: 3 }
+          (if (= @entity.phase "empty") { type: empty-state, icon: "file-code", title: "No program yet", description: "Ask the agent for a program first; Preview runs the file it writes." }
+          { type: alert, variant: error, message: (str/concat "The program could not be opened: " @entity.error) })))] })
+      PANEL_CLOSE -> closed
+        (render-ui drawer null)
+        (emit PREVIEW_CLOSED {})
+    }
+
+    emits {
+      PANEL_DRAW
+      PREVIEW_CLOSED -> external { }
+        @description "The person closed the preview."
+    }
+
+    listens {
+      CodingPreview.PREVIEW_SHOWN -> SHOWN
+      CodingConversation.ASSISTANT_ACTION -> ASKED
+      ASKED {
+        id : string!
+      }
+      SHOWN {
+        phase : "closed" | "reading" | "running" | "empty" | "failed"!
+        error : string!
+      }
+      PANEL_CLOSE
+    }
+  }
+
+  trait GuestOpener = Guest.traits.GuestOpener {
+    listens {
+      CodingPreview.STAGE_SHOW -> STAGE_SHOW
+      CodingPreview.STAGE_CLOSE -> STAGE_CLOSE
+    }
+  }
+
+  trait GuestSession = Guest.traits.GuestSession {
+    config {
+      runs: client
+    }
+  }
+  trait GuestLocal = Guest.traits.GuestLocal {}
+  trait GuestMarks = Guest.traits.GuestMarks {}
+  trait GuestStage = Guest.traits.GuestStage {
+    config {
+      traceButton: false
+      integrationsSwitch: false
     }
   }
 
@@ -625,6 +810,6 @@ orbital CodingChatOrbital {
     }
   }
 
-  page "/coding" as CodingChatPage -> CodingLayout, CodingThread, CodingChatKeeper, CodingChat
+  page "/coding" as CodingChatPage -> CodingLayout, CodingThread, CodingChatKeeper, CodingChat, CodingPreview, CodingPreviewPanel, GuestOpener, GuestSession, GuestLocal, GuestMarks
     @label "Coding chat"
 }
