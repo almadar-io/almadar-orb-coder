@@ -62,6 +62,8 @@ orbital CodingRouterOrbital {
     schema : string @description "The routing call's answer schema, with the listed examples as the enum of example." = ""
     examples : [RouteCatalogRow] = []
     example : string = ""
+    routeText : string @description "The routing call's text, kept to ask once more when the answer names an example that is not listed." = ""
+    reasked : boolean = false
   }
 
   trait Router -> RouterRun [optimistic] {
@@ -114,6 +116,7 @@ orbital CodingRouterOrbital {
         (set @entity.modelCalls 0)
         (set @entity.toolCalls 0)
         (set @entity.example "")
+        (set @entity.reasked false)
         (behavior/catalog { paths: @config.examplesFolder, exposure: [] } { traits: false, emit: { success: EXAMPLES_LISTED, failure: EXAMPLES_UNLISTED } })
       USAGE -> idle
     }
@@ -122,14 +125,19 @@ orbital CodingRouterOrbital {
       INIT -> listing
       EXAMPLES_UNLISTED -> idle
         (emit FINISH { status: 500, code: "examples-unread", body: (str/concat "the example programs could not be listed: " ?error) })
-      EXAMPLES_LISTED -> routing
+      EXAMPLES_LISTED -> idle when (< (array/len (array/filter (default (as ?result RouteCatalogRows) []) (fn r (array/includes @config.examples @r.behavior)))) (array/len @config.examples))
+        (emit FINISH { status: 500, code: "examples-missing", body: (str/concat "these example programs are not in " (str/join @config.examplesFolder ", ") ": " (str/join (array/filter @config.examples (fn e (not (array/includes (array/map (default (as ?result RouteCatalogRows) []) (fn r @r.behavior)) @e)))) ", ")) })
+      EXAMPLES_LISTED -> routing when (>= (array/len (array/filter (default (as ?result RouteCatalogRows) []) (fn r (array/includes @config.examples @r.behavior)))) (array/len @config.examples))
         (let ((none : RouteCatalogRows []))
         (let ((rows : RouteCatalogRows (array/filter (default (as ?result RouteCatalogRows) @none) (fn r (array/includes @config.examples @r.behavior))))
               (sch (json/stringify { type: "object", properties: { mode: { type: "string", enum: ["create", "fix"] }, brief: { type: "string" }, example: { type: "string", enum: (array/concat [""] (array/map @rows (fn r @r.behavior))) }, file: { type: "string" } }, required: (if @entity.naming ["mode", "brief", "example", "file"] ["mode", "brief", "example"]), additionalProperties: false })))
           (do
             (set @entity.examples @rows)
             (set @entity.schema @sch)
-            (emit LLM_EXTRACT { text: (str/concat "File: " (if @entity.naming "none yet. Name it in file: a short lowercase name for the program, ending in .lolo, with no folder (for example tasks.lolo)." @entity.file) (if (and @entity.create (not @entity.naming)) " (it may not exist yet)" "") "\n\nRequest:\n" @entity.prompt "\n\nExample programs (on a create, set example to the one closest to the request; on a fix, set it to \"\"):\n" (str/join (array/map @rows (fn r (str/concat "- " @r.behavior ": " (default @r.description "")))) "\n")), schema: @sch, systemPrompt: @config.instructions, temperature: 0, model: @entity.model, key: "route" }))))
+            (let ((txt (str/concat "File: " (if @entity.naming "none yet. Name it in file: a short lowercase name for the program, ending in .lolo, with no folder (for example tasks.lolo)." @entity.file) (if (and @entity.create (not @entity.naming)) " (it may not exist yet)" "") "\n\nRequest:\n" @entity.prompt "\n\nExample programs (on a create, set example to the one closest to the request; on a fix, set it to \"\"):\n" (str/join (array/map @rows (fn r (str/concat "- " @r.behavior ": " (default @r.description "")))) "\n"))))
+              (do
+                (set @entity.routeText @txt)
+                (emit LLM_EXTRACT { text: @txt, schema: @sch, systemPrompt: @config.instructions, temperature: 0, model: @entity.model, key: "route" }))))))
     }
 
     state routing {
@@ -140,7 +148,14 @@ orbital CodingRouterOrbital {
       EXTRACTED -> idle when (and (!= (json/parse ?json RouteDecision) null) (not (or (not @entity.naming) (and (str/endsWith (default (object/get (json/parse ?json RouteDecision) "file" "") "") ".lolo") (> (str/len (default (object/get (json/parse ?json RouteDecision) "file" "") "")) 5) (not (str/includes (default (object/get (json/parse ?json RouteDecision) "file" "") "") "/")) (not (str/includes (default (object/get (json/parse ?json RouteDecision) "file" "") "") "\\")) (not (str/includes (default (object/get (json/parse ?json RouteDecision) "file" "") "") ".."))))))
         (set @entity.modelCalls (+ @entity.modelCalls 1))
         (emit FINISH { status: 422, code: "file-name-invalid", body: (str/concat "the router named the file '" (default (object/get (json/parse ?json RouteDecision) "file" "") "") "', which is not a file name ending in .lolo with no folder") })
-      EXTRACTED -> fetching when (and (!= (json/parse ?json RouteDecision) null) (or (not @entity.naming) (and (str/endsWith (default (object/get (json/parse ?json RouteDecision) "file" "") "") ".lolo") (> (str/len (default (object/get (json/parse ?json RouteDecision) "file" "") "")) 5) (not (str/includes (default (object/get (json/parse ?json RouteDecision) "file" "") "") "/")) (not (str/includes (default (object/get (json/parse ?json RouteDecision) "file" "") "") "\\")) (not (str/includes (default (object/get (json/parse ?json RouteDecision) "file" "") "") "..")))) (= (object/get (json/parse ?json RouteDecision) "mode" "") "create") (!= (default (object/get (json/parse ?json RouteDecision) "example" "") "") ""))
+      EXTRACTED -> routing when (and (!= (json/parse ?json RouteDecision) null) (or (not @entity.naming) (and (str/endsWith (default (object/get (json/parse ?json RouteDecision) "file" "") "") ".lolo") (> (str/len (default (object/get (json/parse ?json RouteDecision) "file" "") "")) 5) (not (str/includes (default (object/get (json/parse ?json RouteDecision) "file" "") "") "/")) (not (str/includes (default (object/get (json/parse ?json RouteDecision) "file" "") "") "\\")) (not (str/includes (default (object/get (json/parse ?json RouteDecision) "file" "") "") "..")))) (= (object/get (json/parse ?json RouteDecision) "mode" "") "create") (!= (default (object/get (json/parse ?json RouteDecision) "example" "") "") "") (or @entity.create @entity.naming) (not (array/includes (array/map @entity.examples (fn r @r.behavior)) (default (object/get (json/parse ?json RouteDecision) "example" "") ""))) (not @entity.reasked))
+        (set @entity.modelCalls (+ @entity.modelCalls 1))
+        (set @entity.reasked true)
+        (emit LLM_EXTRACT { text: (str/concat @entity.routeText "\n\nYour last answer set example to \"" (default (object/get (json/parse ?json RouteDecision) "example" "") "") "\", which is not one of the listed example programs. Set example to one of these names exactly as written, or to \"\": " (str/join (array/map @entity.examples (fn r @r.behavior)) ", ")), schema: @entity.schema, systemPrompt: @config.instructions, temperature: 0, model: @entity.model, key: "route" })
+      EXTRACTED -> idle when (and (!= (json/parse ?json RouteDecision) null) (or (not @entity.naming) (and (str/endsWith (default (object/get (json/parse ?json RouteDecision) "file" "") "") ".lolo") (> (str/len (default (object/get (json/parse ?json RouteDecision) "file" "") "")) 5) (not (str/includes (default (object/get (json/parse ?json RouteDecision) "file" "") "") "/")) (not (str/includes (default (object/get (json/parse ?json RouteDecision) "file" "") "") "\\")) (not (str/includes (default (object/get (json/parse ?json RouteDecision) "file" "") "") "..")))) (= (object/get (json/parse ?json RouteDecision) "mode" "") "create") (!= (default (object/get (json/parse ?json RouteDecision) "example" "") "") "") (or @entity.create @entity.naming) (not (array/includes (array/map @entity.examples (fn r @r.behavior)) (default (object/get (json/parse ?json RouteDecision) "example" "") ""))) @entity.reasked)
+        (set @entity.modelCalls (+ @entity.modelCalls 1))
+        (emit FINISH { status: 422, code: "example-unlisted", body: (str/concat "the router twice named an example program that is not listed: " (default (object/get (json/parse ?json RouteDecision) "example" "") "")) })
+      EXTRACTED -> fetching when (and (!= (json/parse ?json RouteDecision) null) (or (not @entity.naming) (and (str/endsWith (default (object/get (json/parse ?json RouteDecision) "file" "") "") ".lolo") (> (str/len (default (object/get (json/parse ?json RouteDecision) "file" "") "")) 5) (not (str/includes (default (object/get (json/parse ?json RouteDecision) "file" "") "") "/")) (not (str/includes (default (object/get (json/parse ?json RouteDecision) "file" "") "") "\\")) (not (str/includes (default (object/get (json/parse ?json RouteDecision) "file" "") "") "..")))) (= (object/get (json/parse ?json RouteDecision) "mode" "") "create") (!= (default (object/get (json/parse ?json RouteDecision) "example" "") "") "") (or @entity.create @entity.naming) (array/includes (array/map @entity.examples (fn r @r.behavior)) (default (object/get (json/parse ?json RouteDecision) "example" "") "")))
         (let ((d (json/parse ?json RouteDecision)))
           (do
             (set @entity.modelCalls (+ @entity.modelCalls 1))
@@ -149,7 +164,7 @@ orbital CodingRouterOrbital {
             (set @entity.example (default @d.example ""))
             (when @entity.naming (do (set @entity.file (os/path-join @entity.folder (default @d.file ""))) (set @entity.create true) (set @entity.naming false)))
             (behavior/source { behavior: (default @d.example "") } { file: true, emit: { success: EXAMPLE_READ, failure: EXAMPLE_UNREAD } })))
-      EXTRACTED -> delegating when (and (!= (json/parse ?json RouteDecision) null) (or (not @entity.naming) (and (str/endsWith (default (object/get (json/parse ?json RouteDecision) "file" "") "") ".lolo") (> (str/len (default (object/get (json/parse ?json RouteDecision) "file" "") "")) 5) (not (str/includes (default (object/get (json/parse ?json RouteDecision) "file" "") "") "/")) (not (str/includes (default (object/get (json/parse ?json RouteDecision) "file" "") "") "\\")) (not (str/includes (default (object/get (json/parse ?json RouteDecision) "file" "") "") "..")))) (not (and (= (object/get (json/parse ?json RouteDecision) "mode" "") "create") (!= (default (object/get (json/parse ?json RouteDecision) "example" "") "") ""))))
+      EXTRACTED -> delegating when (and (!= (json/parse ?json RouteDecision) null) (or (not @entity.naming) (and (str/endsWith (default (object/get (json/parse ?json RouteDecision) "file" "") "") ".lolo") (> (str/len (default (object/get (json/parse ?json RouteDecision) "file" "") "")) 5) (not (str/includes (default (object/get (json/parse ?json RouteDecision) "file" "") "") "/")) (not (str/includes (default (object/get (json/parse ?json RouteDecision) "file" "") "") "\\")) (not (str/includes (default (object/get (json/parse ?json RouteDecision) "file" "") "") "..")))) (not (and (= (object/get (json/parse ?json RouteDecision) "mode" "") "create") (!= (default (object/get (json/parse ?json RouteDecision) "example" "") "") "") (or @entity.create @entity.naming))))
         (let ((d (json/parse ?json RouteDecision)))
         (let ((fl (if @entity.naming (os/path-join @entity.folder (default @d.file "")) @entity.file)) (named @entity.naming))
           (do
@@ -159,7 +174,7 @@ orbital CodingRouterOrbital {
             (set @entity.modelCalls (+ @entity.modelCalls 1))
             (set @entity.mode @d.mode)
             (set @entity.brief @d.brief)
-            (emit HANDOFF_REQUESTED { prompt: (str/concat @d.brief (if (= @entity.failure "") "" (str/concat "\n\n--- The earlier hand-off failed " @entity.failure)) "\n\n--- The request as it was given ---\n" @entity.prompt), file: @fl, provider: @entity.provider, model: @entity.model, scope: [@fl], maxRepairs: @entity.maxRepairs, create: (or @named (= @d.mode "create")) })
+            (emit HANDOFF_REQUESTED { prompt: (str/concat @d.brief (if (= @entity.failure "") "" (str/concat "\n\n--- The earlier hand-off failed " @entity.failure)) "\n\n--- The request as it was given ---\n" @entity.prompt), file: @fl, provider: @entity.provider, model: @entity.model, scope: [@fl], maxRepairs: @entity.maxRepairs, create: (or @named (and @entity.create (= @d.mode "create"))) })
             (emit HANDOFF_LOG { mode: @d.mode, brief: @d.brief }))))
       EXTRACTED -> idle when (= (json/parse ?json RouteDecision) null)
         (set @entity.modelCalls (+ @entity.modelCalls 1))
@@ -678,10 +693,20 @@ orbital CodingChatOrbital {
         (notify error (str/concat "The coding chat could not open its working directory: " ?error))
       CHAT_FILE_UNSAVED -> idle
         (notify error (str/concat "This conversation's program could not be remembered: " (default ?error "")))
-      SEND_IN_CHAT -> looking when (!= (str/trim ?message) "")
+      SEND_IN_CHAT -> opening when (!= (str/trim ?message) "")
         (set @entity.chatId ?chatId)
         (set @entity.message (str/trim ?message))
-        (fetch CodingChatFile { filter: (and (= (object/get @entity id) ?chatId) (= (object/get @entity ownerId) @user.id)), limit: 1, emit: { success: CHAT_FILE_READ, failure: CHAT_FILE_FAILED } })
+        (os/chdir { anchor: "cwd" path: "." } { emit: { success: CWD_SET, failure: CWD_FAILED } })
+    }
+
+    state opening {
+      INIT -> opening
+      CWD_SET -> looking
+        (fetch CodingChatFile { filter: (and (= (object/get @entity id) @entity.chatId) (= (object/get @entity ownerId) @user.id)), limit: 1, emit: { success: CHAT_FILE_READ, failure: CHAT_FILE_FAILED } })
+      CWD_FAILED -> idle
+        (emit ASSISTANT_ANSWER_FAILED { error: (str/concat "The coding chat could not open its working directory: " (default ?error "")) })
+      SEND_IN_CHAT -> opening
+        (emit ASSISTANT_ANSWERED { reply: "The agent is still working on your last message. Send this one again when it has answered.", ephemeral: false })
     }
 
     state looking {
