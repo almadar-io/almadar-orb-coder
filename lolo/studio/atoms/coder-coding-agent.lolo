@@ -12,7 +12,6 @@ app coder-coding-agent [
 uses Spec from "coder/coder-coding-agent-spec"
 uses ToolLoop from "std/behaviors/std-agent-tool-loop"
 uses Cli from "std/behaviors/std-cli"
-uses Confirm from "std/behaviors/std-confirmation"
 uses Llm from "std/behaviors/std-llm"
 uses Req from "std/behaviors/std-http-request"
 uses Http from "std/behaviors/std-http-client"
@@ -435,8 +434,8 @@ orbital CodingAgentOrbital {
         code : string!
       }
       ArgsCli.ARGS_PARSED -> ARGS_DONE
-      AgentTools.ASSISTANT_REPLIED -> REPLIED
-      AgentTools.ASSISTANT_REPLY_FAILED -> REPLY_FAILED
+      AgentTools.DELEGATE_REPLIED -> REPLIED
+      AgentTools.DELEGATE_REPLY_FAILED -> REPLY_FAILED
       GateRunner.CLI_DONE -> GATE_DONE
       GateRunner.CLI_FAILED -> GATE_FAILED
       ARGS_DONE {
@@ -552,20 +551,20 @@ orbital CodingAgentOrbital {
         (set @entity.pendingCommand @payload.command)
         (set @entity.pendingArgs @payload.args)
         (set @entity.name (str/concat @payload.command " " (str/join @payload.args " ")))
-        (emit REQUEST { id: "run", row: { id: "run", name: (str/concat @payload.command " " (str/join @payload.args " ")) } })
+        (emit ASSISTANT_CONFIRM_REQUESTED { callId: @entity.callId, tool: @payload.command, says: (str/concat "Run " @payload.command " " (str/join @payload.args " ")), arguments: (json/stringify { command: @payload.command, args: @payload.args }) })
       RUN_REQUESTED -> ready when (not (array/includes @config.commands @payload.command))
         (emit TOOL_FAILED { callId: @entity.callId, error: (str/concat "refused: " @payload.command " is not an allowed command") })
     }
 
     state awaitingApproval {
       INIT -> awaitingApproval
-      RUN_APPROVED -> running when (= @entity.pendingCommand "orb")
+      RUN_APPROVED -> running when (and (= ?callId @entity.callId) (= @entity.pendingCommand "orb"))
         (emit RUN_ORB { stage: "run", argv: @entity.pendingArgs })
-      RUN_APPROVED -> running when (= @entity.pendingCommand "git")
+      RUN_APPROVED -> running when (and (= ?callId @entity.callId) (= @entity.pendingCommand "git"))
         (emit RUN_GIT { stage: "run", argv: @entity.pendingArgs })
-      RUN_APPROVED -> running when (= @entity.pendingCommand "pnpm")
+      RUN_APPROVED -> running when (and (= ?callId @entity.callId) (= @entity.pendingCommand "pnpm"))
         (emit RUN_PNPM { stage: "run", argv: @entity.pendingArgs })
-      RUN_DENIED -> ready
+      RUN_DENIED -> ready when (= ?callId @entity.callId)
         (emit TOOL_FAILED { callId: @entity.callId, error: (str/concat "denied: the viewer refused " @entity.pendingCommand) })
     }
 
@@ -578,12 +577,13 @@ orbital CodingAgentOrbital {
     }
 
     emits {
-      REQUEST -> external {
-        id : string!
-        row : CodingRun
+      ASSISTANT_CONFIRM_REQUESTED -> external {
+        callId : string!
+        tool : string!
+        says : string!
+        arguments : string!
       }
-        @description "Ask std-confirmation to show the pending command for approval."
-        @tier "internal"
+        @description "Ask the person in the conversation to approve the pending command (std-agent-session's confirm card); the chat keeper relays the answer back as TOOL_CONFIRM_RELAYED or TOOL_DECLINE_RELAYED."
       TOOL_RESULT -> external {
         callId : string!
         result : string!
@@ -649,8 +649,8 @@ orbital CodingAgentOrbital {
         @synonyms "read behavior, source, example"
       AgentTools.TOOL_PENDING -> TOOL_PENDING
       CodingAgent.RUN_MODE -> RUN_MODE
-      ApprovalConfirm.CONFIRM -> RUN_APPROVED
-      ApprovalConfirm.CANCEL -> RUN_DENIED
+      *.TOOL_CONFIRM_RELAYED -> RUN_APPROVED
+      *.TOOL_DECLINE_RELAYED -> RUN_DENIED
       TOOL_PENDING {
         callId : string!
         tool : string!
@@ -660,9 +660,11 @@ orbital CodingAgentOrbital {
         create : boolean!
       }
       RUN_APPROVED {
-        id : string
+        callId : string!
       }
-      RUN_DENIED
+      RUN_DENIED {
+        callId : string!
+      }
       OrbRunner.CLI_DONE -> RUN_FINISHED
       GitRunner.CLI_DONE -> RUN_FINISHED
       PnpmRunner.CLI_DONE -> RUN_FINISHED
@@ -682,17 +684,6 @@ orbital CodingAgentOrbital {
         error : string!
         code : string!
       }
-    }
-  }
-
-  trait ApprovalConfirm = Confirm.traits.ConfirmActionConfirmation -> CodingRun [optimistic] {
-    config {
-      title: "Run this command?"
-      alertMessage: "The coding agent asks to run:"
-      confirmLabel: Approve
-    }
-    listens {
-      CodingTools.REQUEST -> REQUEST
     }
   }
 
@@ -734,6 +725,7 @@ orbital CodingAgentOrbital {
   trait AgentTools = ToolLoop.traits.AgentToolLoop {
     config {
       quiet: false
+      announces: delegate
       maxSteps: @config.maxSteps
       instructions: @config.instructions
       tools: [
@@ -2094,6 +2086,5 @@ orbital CodingAgentOrbital {
     }
   }
 
-  page "/coding-agent" as CodingAgentPage -> CodingAgent, CodingTools, ApprovalConfirm
-  page boot as CodingAgentStart -> ArgsCli, AgentTools, ReadBehavior, BehaviorLookup, AgentProgress, AgentFileTools, PdfText, PdfCli, LlmRoute, LlmOpenAi, LlmAnthropic, LlmDeepSeek, LlmKimi, LlmOpenRouter, LlmLmStudio, LlmOrbGen, LlmMasar, OpenAiRequest, OpenAiRequestDelay, OpenAiRequestDeadline, OpenAiHttp, OpenAiHttpFrame, AnthropicRequest, AnthropicRequestDelay, AnthropicRequestDeadline, AnthropicHttp, AnthropicHttpFrame, DeepSeekRequest, DeepSeekRequestDelay, DeepSeekRequestDeadline, DeepSeekHttp, DeepSeekHttpFrame, KimiRequest, KimiRequestDelay, KimiRequestDeadline, KimiHttp, KimiHttpFrame, OpenRouterRequest, OpenRouterRequestDelay, OpenRouterRequestDeadline, OpenRouterHttp, OpenRouterHttpFrame, LmStudioRequest, LmStudioRequestDelay, LmStudioRequestDeadline, LmStudioHttp, LmStudioHttpFrame, OrbGenRequest, OrbGenRequestDelay, OrbGenRequestDeadline, OrbGenHttp, OrbGenHttpFrame, MasarRequest, MasarRequestDelay, MasarRequestDeadline, MasarHttp, MasarHttpFrame, OrbRunner, GateRunner, GitRunner, PnpmRunner, BehaviorSearch, CatalogVectors, CvTexts, CvSources, CvResolve, CvStore, CvWrite, CvQuantize, CvF32, CvSig6, CvBigCmp, CvDelay, ResolveLlmOrShared, ResolveLlmOrOwn, ResolveLlmOaShared, ResolveLlmOaOwn, ResolveLlmLm, ResolveLlmLmAt, ResolveOrSharedWait, ResolveOrSharedRequest, ResolveOrSharedHttp, ResolveOrOwnWait, ResolveOrOwnRequest, ResolveOrOwnHttp, ResolveOaSharedWait, ResolveOaSharedRequest, ResolveOaSharedHttp, ResolveOaOwnWait, ResolveOaOwnRequest, ResolveOaOwnHttp, ResolveLmWait, ResolveLmAtWait, ResolveLmRequest, ResolveLmAtRequest, ResolveLmHttp, ResolveLmAtHttp
+  page boot as CodingAgentStart -> CodingAgent, CodingTools, ArgsCli, AgentTools, ReadBehavior, BehaviorLookup, AgentProgress, AgentFileTools, PdfText, PdfCli, LlmRoute, LlmOpenAi, LlmAnthropic, LlmDeepSeek, LlmKimi, LlmOpenRouter, LlmLmStudio, LlmOrbGen, LlmMasar, OpenAiRequest, OpenAiRequestDelay, OpenAiRequestDeadline, OpenAiHttp, OpenAiHttpFrame, AnthropicRequest, AnthropicRequestDelay, AnthropicRequestDeadline, AnthropicHttp, AnthropicHttpFrame, DeepSeekRequest, DeepSeekRequestDelay, DeepSeekRequestDeadline, DeepSeekHttp, DeepSeekHttpFrame, KimiRequest, KimiRequestDelay, KimiRequestDeadline, KimiHttp, KimiHttpFrame, OpenRouterRequest, OpenRouterRequestDelay, OpenRouterRequestDeadline, OpenRouterHttp, OpenRouterHttpFrame, LmStudioRequest, LmStudioRequestDelay, LmStudioRequestDeadline, LmStudioHttp, LmStudioHttpFrame, OrbGenRequest, OrbGenRequestDelay, OrbGenRequestDeadline, OrbGenHttp, OrbGenHttpFrame, MasarRequest, MasarRequestDelay, MasarRequestDeadline, MasarHttp, MasarHttpFrame, OrbRunner, GateRunner, GitRunner, PnpmRunner, BehaviorSearch, CatalogVectors, CvTexts, CvSources, CvResolve, CvStore, CvWrite, CvQuantize, CvF32, CvSig6, CvBigCmp, CvDelay, ResolveLlmOrShared, ResolveLlmOrOwn, ResolveLlmOaShared, ResolveLlmOaOwn, ResolveLlmLm, ResolveLlmLmAt, ResolveOrSharedWait, ResolveOrSharedRequest, ResolveOrSharedHttp, ResolveOrOwnWait, ResolveOrOwnRequest, ResolveOrOwnHttp, ResolveOaSharedWait, ResolveOaSharedRequest, ResolveOaSharedHttp, ResolveOaOwnWait, ResolveOaOwnRequest, ResolveOaOwnHttp, ResolveLmWait, ResolveLmAtWait, ResolveLmRequest, ResolveLmAtRequest, ResolveLmHttp, ResolveLmAtHttp
 }

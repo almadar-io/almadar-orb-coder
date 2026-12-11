@@ -67,8 +67,8 @@ orbital Agent = Coding.orbitals.CodingAgentOrbital {
           code : string!
         }
         ArgsCli.ARGS_PARSED -> ARGS_DONE
-        AgentTools.ASSISTANT_REPLIED -> REPLIED
-        AgentTools.ASSISTANT_REPLY_FAILED -> REPLY_FAILED
+        AgentTools.DELEGATE_REPLIED -> REPLIED
+        AgentTools.DELEGATE_REPLY_FAILED -> REPLY_FAILED
         GateRunner.CLI_DONE -> GATE_DONE
         GateRunner.CLI_FAILED -> GATE_FAILED
         ARGS_DONE {

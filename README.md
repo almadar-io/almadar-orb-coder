@@ -71,7 +71,7 @@ It runs on the CPU, so runs are slow; a small model also fails more requests.
 
 ### Behavior search
 
-Before writing, the agent searches the installed behaviors by meaning, which needs an embedding model. Either run LM Studio on this machine with an embedding model loaded (port 1234) and set `LMSTUDIO_HOST` to the address above and `LMSTUDIO_EMBEDDING_MODEL` to the model's name, or set `EMBEDDING_PROVIDER=openrouter` and `OPEN_ROUTER_API_KEY`.
+Before writing, the agent searches the installed behaviors by meaning, which needs an embedding model. Either run an OpenAI-compatible local model server on this machine (llama-server, or LM Studio) with an embedding model loaded (port 1234) and set `LMSTUDIO_HOST` to the address above and `LMSTUDIO_EMBEDDING_MODEL` to the model's name, or set `EMBEDDING_PROVIDER=openrouter` and `OPEN_ROUTER_API_KEY`.
 
 ### Sign up and start
 

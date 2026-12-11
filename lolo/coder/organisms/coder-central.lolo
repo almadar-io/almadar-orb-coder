@@ -6,7 +6,8 @@ app coder-central [
   fs: { cwd: "dist/client/**": [read], cwd: "**/*.lolo": [read, write], cwd: "**": [read, create, meta], cwd: "node_modules/**": [read], env ALMADAR_VECTORS_DIR: "**": [read, write, remove, create] },
   net: { "10.250.62.2:5432": [tcp], "127.0.0.1:8080": [tcp], "0.0.0.0:3000": [listen], "0.0.0.0", env PORT: [listen], "openrouter.ai:443": [tcp] },
   kv: { postgresSessions: [read, write] },
-  inbound: ["cli-agent"],
+  inbound: ["cli-agent", "personas", "persona-sign-in"],
+  kernel: { "guest": [program] },
   description: "coder-central — Orb Coder at https://coder.almadar.io on the Almadar box: every orbital of std-coder with the router's and the agent's model calls sent to OpenRouter (qwen/qwen4-35b-a3b, the model the coding evals are measured on) and behavior search embedding through OpenRouter (EMBEDDING_PROVIDER and EMBEDDING_MODEL in the fleet manifest). Each person's files go under data/orb-coder/<their id>/ on the box's disk. Rows live in the box Postgres database orb_coder; sign-in is the almadar issuer.",
   theme: "orb-dark",
   themes: ["orb-dark", "orb-light"],
@@ -30,11 +31,13 @@ orbital Rows = Coder.orbitals.Rows {
   }
 }
 
-orbital Desk = Coder.orbitals.Desk {
+orbital Chat = Coder.orbitals.Chat {
   config {
-    workspaceDir: "data/orb-coder"
+    chatFolder: "data/orb-coder"
   }
 }
+
+orbital People = Coder.orbitals.People {}
 
 orbital Api = Coder.orbitals.Api {
   config {
@@ -56,8 +59,14 @@ orbital Agent = Coder.orbitals.Agent {
 orbital Route = Coder.orbitals.Route {
   config {
     model: "qwen/qwen4-35b-a3b"
+    provider: "openrouter"
   }
   traits {
+    RouteRouter {
+      config {
+        examplesFolder: ["almadar-behaviors/websites"]
+      }
+    }
     RouteRouteLlm {
       config {
         provider: openrouter
