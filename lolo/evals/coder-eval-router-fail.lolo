@@ -14,6 +14,9 @@ uses Coding from "coder/coder-coding-agent"
 uses Evals from "coder/coder-agent-evals"
 uses Routing from "coder/coder-coding-router"
 
+type RouteCatalogRow = { behavior : string!, level : string!, description : string, capabilities : [string] }
+type RouteKnob = { name : string!, type : string!, label : string, description : string }
+
 orbital Agent = Coding.orbitals.CodingAgentOrbital {
   omit { LlmOrbGen, OrbGenRequest, OrbGenRequestDelay, OrbGenRequestDeadline, OrbGenHttpFrame, OrbGenHttp, LlmMasar, MasarRequest, MasarRequestDelay, MasarRequestDeadline, MasarHttpFrame, MasarHttp }
 
@@ -145,11 +148,28 @@ orbital Route = Routing.orbitals.CodingRouterOrbital {
           json : string!
           key : string
         }
-        EXAMPLES_LISTED {
-          result : SExpr!
+        RouteCache.CACHE_LISTED -> CACHE_LISTED
+        RouteCache.CACHE_LIST_FAILED -> CACHE_LIST_FAILED
+        RouteCache.CACHE_DESCRIBED -> CACHE_DESCRIBED
+        RouteCache.CACHE_DESCRIBE_FAILED -> CACHE_DESCRIBE_FAILED
+        CACHE_LISTED {
+          key : string!
+          rows : [RouteCatalogRow]!
         }
-          @description "behavior/catalog: the rows of the examples folder."
-        EXAMPLES_UNLISTED {
+          @description "std-behavior-cache: the ready-made programs."
+        CACHE_LIST_FAILED {
+          key : string!
+          error : string!
+        }
+        CACHE_DESCRIBED {
+          key : string!
+          behavior : string!
+          knobs : [RouteKnob]!
+        }
+          @description "std-behavior-cache: the picked organism's knobs."
+        CACHE_DESCRIBE_FAILED {
+          key : string!
+          behavior : string!
           error : string!
         }
         EXAMPLE_READ {

@@ -62,10 +62,10 @@ orbital Route = Coder.orbitals.Route {
     provider: "openrouter"
   }
   traits {
-    RouteRouter {
+    RouteRouteCache {
       config {
-        examplesFolder: ["almadar-behaviors/websites"]
-        examples: ["almadar-behaviors/std-orb-docex-tasks", "almadar-behaviors/std-orb-docex-library", "almadar-behaviors/std-orb-docex-picker", "almadar-behaviors/std-orb-docex-notes", "almadar-behaviors/std-orb-docex-expense", "almadar-behaviors/std-orb-docex-dashboard", "almadar-behaviors/std-orb-docex-counter", "almadar-behaviors/std-orb-docex-stopwatch", "almadar-behaviors/std-orb-docex-thermostat", "almadar-behaviors/std-orb-docex-relay", "almadar-behaviors/std-orb-docex-greeting"]
+        scope: ["almadar-behaviors/websites"]
+        include: ["almadar-behaviors/std-orb-docex-tasks", "almadar-behaviors/std-orb-docex-library", "almadar-behaviors/std-orb-docex-picker", "almadar-behaviors/std-orb-docex-notes", "almadar-behaviors/std-orb-docex-expense", "almadar-behaviors/std-orb-docex-dashboard", "almadar-behaviors/std-orb-docex-counter", "almadar-behaviors/std-orb-docex-stopwatch", "almadar-behaviors/std-orb-docex-thermostat", "almadar-behaviors/std-orb-docex-relay", "almadar-behaviors/std-orb-docex-greeting"]
       }
     }
     RouteRouteLlm {

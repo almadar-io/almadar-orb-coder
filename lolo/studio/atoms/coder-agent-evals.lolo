@@ -4,11 +4,11 @@ app coder-agent-evals [
   exec: [env ORB_BIN, "orb"],
   env: ["AGENT_EVALS_CASES", "ORB_BIN", "PATH", "HOME"],
   fs: { cwd: "**": [read, write, create, remove, meta], env AGENT_EVALS_CASES: "**": [read] },
-  description: "studio-agent-evals — measures the coding agent (studio-coding-agent) as a creator and as a fixer. On INIT it makes the directory it runs in the working directory (os/chdir, which the coding agent's FIX_REQUESTED resolves the file under) and plays every case of the `cases` knob in order, one at a time. A case names a file under `workDir`/<case id>/ in the working directory; its `start` and `brief` files are read from the folder the AGENT_EVALS_CASES variable names; a create case starts from the case's `start` file or from no file at all, the start file is first written as it is and must pass `orb validate --deny-warnings` (the agent's gate; a start that does not is a prepare-failed case, not charged to the agent); a fix case then breaks the copy by its `breaks` (at least one; each `find` is found exactly once in the start file and replaced by its `replace`, in order). The agent gets the case's prompt (the `prompt` text, or the text of the `brief` file) through FIX_REQUESTED (`create: true` for a create case), with writes scoped to that file and the case's repair budget. When it answers (AGENT_FINISHED) the file is read back and lowered, and every declared check is judged on the lowered program: field (an entity field, its values and default), instances (how many rows an entity declares), composed (a trait composed from a ref onto an entity), persists (a persist action on an entity anywhere), renders (a trait, or any trait, renders a pattern, with exactly these fields in this order), page (a page at a path whose trait embeds these traits, by ref or name, in this order) and restored (the fixed file lowers to the same program as the start file, so an equivalent spelling such as `bool` for `boolean` counts). A case passes when the agent answered valid and every check holds. Each case is printed as one scorecard line and appended as one JSON row, with the run label, to `workDir`/results.jsonl; the run ends with one summary line."
+  description: "studio-agent-evals — measures the coding agent (studio-coding-agent) as a creator and as a fixer. On INIT it makes the directory it runs in the working directory (os/chdir, which the coding agent's FIX_REQUESTED resolves the file under) and plays every case of the `cases` knob in order, one at a time. A case names a file under `workDir`/<case id>/ in the working directory; its `start` and `brief` files are read from the folder the AGENT_EVALS_CASES variable names; a create case starts from the case's `start` file or from no file at all, the start file is first written as it is and must pass `orb validate --deny-warnings` (the agent's gate; a start that does not is a prepare-failed case, not charged to the agent); a fix case then breaks the copy by its `breaks` (at least one; each `find` is found exactly once in the start file and replaced by its `replace`, in order). The agent gets the case's prompt (the `prompt` text, or the text of the `brief` file) through FIX_REQUESTED (`create: true` for a create case), with writes scoped to that file and the case's repair budget. When it answers (AGENT_FINISHED) the file is read back and lowered, and every declared check is judged on the lowered program: field (an entity field, its values and default), instances (how many rows an entity declares), composed (a trait composed from a ref onto an entity), persists (a persist action on an entity anywhere), renders (a trait, or any trait, renders a pattern, with exactly these fields in this order), page (a page at a path whose trait embeds these traits, by ref or name, in this order), reuses (an orbital `uses` the behavior `ref` with each of `knobs` set to that text, and for each of `items` the list knob holds a row with every field of `match` at that text), avoids (no orbital `uses` any behavior in `refs`) and restored (the fixed file lowers to the same program as the start file, so an equivalent spelling such as `bool` for `boolean` counts). A case passes when the agent answered valid and every check holds. Each case is printed as one scorecard line and appended as one JSON row, with the run label, to `workDir`/results.jsonl; the run ends with one summary line."
 ]
 ;; @capabilities "evaluate a coding agent, creator eval, fixer eval, declared checks on the lowered program, eval scorecard, pass rate"
 
-type AgentEvalCheck = { kind : "field" | "instances" | "composed" | "persists" | "renders" | "listens" | "page" | "restored"!, entity : string, field : string, values : [string], default : string, count : number, ref : string, action : string, trait : string, pattern : string, fields : [string], path : string, embeds : [string] }
+type AgentEvalCheck = { kind : "field" | "instances" | "composed" | "persists" | "renders" | "listens" | "page" | "restored" | "reuses" | "avoids"!, refs : [string], knobs : Map string string, items : [AgentEvalKnobItem], entity : string, field : string, values : [string], default : string, count : number, ref : string, action : string, trait : string, pattern : string, fields : [string], path : string, embeds : [string] }
 type AgentEvalBreak = { find : string!, replace : string! }
 
 type AgentEvalCase = { id : string!, kind : "create" | "fix"!, file : string!, start : string, breaks : [AgentEvalBreak], prompt : string, brief : string, maxRepairs : number, checks : [AgentEvalCheck]! }
@@ -23,7 +23,10 @@ type AgentEvalSource = { trait : string }
 type AgentEvalListen = { event : string!, source : AgentEvalSource }
 type AgentEvalTrait = { name : string!, ref : string, linkedEntity : string, stateMachine : AgentEvalValue?, listens : [AgentEvalListen] }
 type AgentEvalPage = { path : string, traits : [AgentEvalTraitRef] }
-type AgentEvalOrbital = { name : string!, entity : AgentEvalEntity!, auxiliaryEntities : [AgentEvalEntity], traits : [AgentEvalTrait]!, pages : [AgentEvalPage] }
+type AgentEvalKnobItem = { knob : string!, match : Map string string! }
+type AgentEvalUseKnob = { default : AgentEvalValue? }
+type AgentEvalUse = { from : string!, config : Map string AgentEvalUseKnob }
+type AgentEvalOrbital = { name : string!, uses : [AgentEvalUse], entity : AgentEvalEntity!, auxiliaryEntities : [AgentEvalEntity], traits : [AgentEvalTrait]!, pages : [AgentEvalPage] }
 type AgentEvalProgram = { orbitals : [AgentEvalOrbital]! }
 type AgentEvalVerdict = { label : string!, ok : boolean! }
 type AgentEvalRow = { runLabel : string!, caseId : string!, kind : string!, verdict : "pass" | "fail"!, valid : boolean!, code : string!, checksPassed : number!, checksTotal : number!, failedChecks : [string]!, attempts : number!, promptTokens : number!, completionTokens : number!, modelCalls : number!, toolCalls : number!, seconds : number!, model : string!, answer : string! }
@@ -34,6 +37,7 @@ orbital StudioAgentEvals {
   entity AgentEvalRun [runtime] {
     id : string!
     index : number = 0
+    plan : [AgentEvalCase] @description "The cases this run plays: the `only` ones, or every case." = []
     current : AgentEvalCase = { id: "", kind: create, file: "", start: "", breaks: [], prompt: "", brief: "", maxRepairs: 2, checks: [] }
     dest : string = ""
     original : string = ""
@@ -61,6 +65,10 @@ orbital StudioAgentEvals {
         @label "Eval cases"
         @description "The suite, played in order."
         @tier "policy"
+      only : [string] = []
+        @label "Only these cases"
+        @description "Case ids to play; empty plays every case. A suite keeps every round's case and plays only the round's new one."
+        @tier "policy"
       runLabel : string = "run"
         @label "Run label"
         @description "Names this run in every saved row, so runs before and after a harness change can be compared."
@@ -83,6 +91,7 @@ orbital StudioAgentEvals {
     state idle {
       INIT -> running
         (set @entity.index 0)
+        (set @entity.plan (if (= (array/len @config.only) 0) @config.cases (array/filter @config.cases (fn c (array/includes @config.only @c.id)))))
         (set @entity.passed 0)
         (set @entity.played 0)
         (os/chdir { anchor: "cwd" path: "." } { emit: { success: CWD_SET, failure: CWD_FAILED } })
@@ -96,14 +105,14 @@ orbital StudioAgentEvals {
         (emit CASE_NEXT {})
       CWD_FAILED -> done
         (emit PRINT { text: (str/concat @config.runLabel ": the working directory could not be set: " ?error "\n") })
-      CASE_NEXT -> running when (< @entity.index (array/len @config.cases))
-        (set @entity.current (default (array/nth @config.cases @entity.index) @entity.current))
+      CASE_NEXT -> running when (< @entity.index (array/len @entity.plan))
+        (set @entity.current (default (array/nth @entity.plan @entity.index) @entity.current))
         (set @entity.dest (os/path-join @config.workDir @entity.current.id @entity.current.file))
         (set @entity.original "")
         (set @entity.originalProgram { orbitals: [] })
         (set @entity.after "")
         (os/mkdir { anchor: "cwd" path: (os/path-dir @entity.dest) } true { emit: { success: DIR_MADE, failure: PREP_FAILED } })
-      CASE_NEXT -> done when (>= @entity.index (array/len @config.cases))
+      CASE_NEXT -> done when (>= @entity.index (array/len @entity.plan))
         (emit PRINT { text: (str/concat "\n" @config.runLabel ": " @entity.passed " of " @entity.played " cases passed\n") })
       DIR_MADE -> running when (= (default @entity.current.start "") "")
         (os/remove { anchor: "cwd" path: @entity.dest } { emit: { success: FILE_READY, failure: FILE_READY } })
@@ -163,7 +172,8 @@ orbital StudioAgentEvals {
         (let ((prog @payload.result))
           (let ((ents (array/flatten (array/map @prog.orbitals (fn o (array/concat [@o.entity] (default @o.auxiliaryEntities []))))))
                 (trs (array/flatten (array/map @prog.orbitals (fn o @o.traits))))
-                (pgs (array/flatten (array/map @prog.orbitals (fn o (default @o.pages []))))))
+                (pgs (array/flatten (array/map @prog.orbitals (fn o (default @o.pages [])))))
+                (uss (array/flatten (array/map @prog.orbitals (fn o (default @o.uses []))))))
             (emit GRADED { verdicts: (array/map @entity.current.checks (fn c
               (if (= @c.kind "field")
                 { label: (str/concat "field " (default @c.entity "") "." (default @c.field "")), ok: (let ((en (array/find @ents (fn e (= @e.name (default @c.entity "")))))) (if (= @en null) false (let ((fd (array/find @en.fields (fn f (= @f.name (default @c.field "")))))) (if (= @fd null) false (and (or (= (array/len (default @c.values [])) 0) (= (default @fd.values []) (default @c.values []))) (or (= (default @c.default "") "") (= (default (as @fd.default string) "") (default @c.default "")))))))) }
@@ -177,9 +187,13 @@ orbital StudioAgentEvals {
                 { label: (str/concat "renders " (default @c.pattern "") (if (= (default @c.trait "") "") "" (str/concat " in " (default @c.trait ""))) (if (= (array/len (default @c.fields [])) 0) "" (str/concat " with " (str/join (default @c.fields []) ", ")))), ok: (array/some (array/filter @trs (fn t (or (= (default @c.trait "") "") (= @t.name (default @c.trait ""))))) (fn t (array/some (json/nodes @t) (fn n (and (validate/object @n) (let ((m (default (as @n AgentEvalNode) {}))) (and (= (default (as (object/get @m "type" "") string) "") (default @c.pattern "")) (or (= (array/len (default @c.fields [])) 0) (= (array/map (default (as (object/get @m "fields" null) AgentEvalNodes) []) (fn f (default (as (object/get @f "name" "") string) ""))) (default @c.fields [])))))))))) }
               (if (= @c.kind "listens")
                 { label: (str/concat (default @c.trait "") " listens to " (default @c.ref "")), ok: (array/some (array/filter @trs (fn t (= @t.name (default @c.trait "")))) (fn t (array/some (default @t.listens []) (fn l (= (str/concat (default @l.source.trait "") "." @l.event) (default @c.ref "")))))) }
+              (if (= @c.kind "reuses")
+                { label: (str/concat "reuses " (default @c.ref "") (if (= (array/len (object/keys (default @c.knobs {}))) 0) "" (str/concat " with " (str/join (array/map (object/keys (default @c.knobs {})) (fn k (str/concat @k " = " (default (object/get (default @c.knobs {}) @k "") "")))) ", "))) (str/join (array/map (default @c.items []) (fn it (str/concat "; " @it.knob " has " (str/join (array/map (object/keys @it.match) (fn mk (str/concat @mk " " (default (object/get @it.match @mk "") "")))) ", ")))) "")), ok: (array/some @uss (fn u (and (= @u.from (default @c.ref "")) (array/every (object/keys (default @c.knobs {})) (fn k (let ((kv (object/get (default @u.config {}) @k null))) (if (= @kv null) false (= (default (as @kv.default string) "") (default (object/get (default @c.knobs {}) @k "") "")))))) (array/every (default @c.items []) (fn it (let ((kv (object/get (default @u.config {}) @it.knob null))) (if (= @kv null) false (array/some (default (as @kv.default AgentEvalNodes) []) (fn n (array/every (object/keys @it.match) (fn mk (= (default (as (object/get @n @mk null) string) "") (default (object/get @it.match @mk "") ""))))))))))))) }
+              (if (= @c.kind "avoids")
+                { label: (str/concat "reuses none of " (array/len (default @c.refs [])) " ready-made programs"), ok: (not (array/some @uss (fn u (array/includes (default @c.refs []) @u.from)))) }
               (if (= @c.kind "page")
                 { label: (str/concat "page " (default @c.path "") (if (= (array/len (default @c.embeds [])) 0) "" (str/concat " embeds " (str/join (default @c.embeds []) ", ")))), ok: (array/some (array/filter @pgs (fn p (or (= (default @c.path "") "") (= (default @p.path "") (default @c.path ""))))) (fn p (or (= (array/len (default @c.embeds [])) 0) (array/some (default @p.traits []) (fn pr (let ((pt (array/find @trs (fn t (= @t.name (default @pr.ref "")))))) (if (= @pt null) false (= (array/filter (array/map (array/filter (json/nodes @pt) (fn n (and (validate/string @n) (str/startsWith (default (as @n string) "") (quote "@trait."))))) (fn n (let ((nm (str/slice (default (as @n string) "") 7)) (et (array/find @trs (fn t (= @t.name (str/slice (default (as @n string) "") 7)))))) (if (= @et null) @nm (if (= (default @et.ref "") "") @nm (default @et.ref "")))))) (fn r (array/includes (default @c.embeds []) @r))) (default @c.embeds []))))))))) }
-                { label: "restored to the start program", ok: (= @prog @entity.originalProgram) }))))))))) })))
+                { label: "restored to the start program", ok: (= @prog @entity.originalProgram) }))))))))))) })))
       GRADED -> running
         (set @entity.verdicts ?verdicts)
         (let ((ok (and (= @entity.status 200) (array/every ?verdicts (fn v @v.ok)))))
@@ -208,6 +222,7 @@ orbital StudioAgentEvals {
         (os/stdout-write (bytes/from-string ?text))
       INIT -> running
         (set @entity.index 0)
+        (set @entity.plan (if (= (array/len @config.only) 0) @config.cases (array/filter @config.cases (fn c (array/includes @config.only @c.id)))))
         (set @entity.passed 0)
         (set @entity.played 0)
         (os/chdir { anchor: "cwd" path: "." } { emit: { success: CWD_SET, failure: CWD_FAILED } })
