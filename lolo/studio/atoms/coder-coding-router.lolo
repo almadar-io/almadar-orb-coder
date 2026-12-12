@@ -661,6 +661,43 @@ orbital CodingChatOrbital {
       links: []
       actions: [{ id: "preview", label: "Preview", icon: "play" }]
     }
+    listens {
+      CodingConversationModel.AGENT_SESSION_SCENE -> AGENT_SESSION_SCENE
+    }
+  }
+
+  trait CodingConversationModel = Session.traits.AgentConversationModel {
+    listens {
+      *.ASSISTANT_PAGE_CONTEXT -> PAGE_CONTEXT
+      *.ASSISTANT_FOCUS -> FOCUS
+      *.ASSISTANT_CONTEXT -> CONTEXT_ITEMS
+      *.ASSISTANT_ASK -> ASK
+      *.ASSISTANT_CHAT_OPENED -> CHAT_HEADER
+      *.ASSISTANT_PEOPLE_MESSAGES -> PEOPLE_MESSAGES
+      *.AgentMessagesLoaded -> THREAD_LOADED
+      *.ASSISTANT_THREAD_FAILED -> REPLY_FAILED
+      *.ASSISTANT_STEP -> STEP
+      *.ASSISTANT_CONFIRM_REQUESTED -> CONFIRM_ASKED
+      *.ASSISTANT_REPLIED -> REPLIED
+      *.ASSISTANT_REPLY_FAILED -> REPLY_FAILED
+      *.ASSISTANT_ANSWERED -> REPLIED
+      *.ASSISTANT_ANSWER_FAILED -> REPLY_FAILED
+      *.ASSISTANT_CHATS_LOADED -> CHATS_LISTED
+      *.ASSISTANT_MEMORIES_LOADED -> MEMORIES_LISTED
+      *.ASSISTANT_CHAT_START -> START_CHAT
+      *.ASSISTANT_FILE -> FILE
+      CodingConversation.SESSION_NEW_CHAT_PRESSED -> NEW_CHAT_CLICKED
+      CodingConversation.SESSION_OPEN_CHATS_PRESSED -> OPEN_CHATS_CLICKED
+      CodingConversation.SESSION_OPEN_MEMORY_PRESSED -> OPEN_MEMORY_CLICKED
+      CodingConversation.SESSION_CHAT_OPEN_PRESSED -> CHAT_PICKED
+      CodingConversation.SESSION_MEMORY_PRESSED -> MEMORY_PICKED
+      CodingConversation.SESSION_ASK_PRESSED -> ASK
+      CodingConversation.SESSION_ACTION_PRESSED -> ACTION_PICKED
+      CodingConversation.SESSION_ELEMENT_DISMISSED -> ELEMENT_SELECTED
+      CodingConversation.SESSION_CONFIRM_YES_PRESSED -> CONFIRM_YES
+      CodingConversation.SESSION_CONFIRM_NO_PRESSED -> CONFIRM_NO
+      CodingConversation.SESSION_BACK_PRESSED -> BACK_TO_CHAT
+    }
   }
 
   trait CodingPreview -> CodingPreviewDesk [server] {
@@ -734,7 +771,7 @@ orbital CodingChatOrbital {
     listens {
       CodingChatKeeper.ASSISTANT_CHAT_OPENED -> CHAT_OPENED
       CodingChatKeeper.ASSISTANT_SEND_IN_CHAT -> SENT_IN_CHAT
-      CodingConversation.ASSISTANT_ACTION -> ACTION
+      CodingConversationModel.ASSISTANT_ACTION -> ACTION
       CodingPreviewPanel.PREVIEW_CLOSED -> CLOSE
       CHAT_OPENED {
         chatId : string
@@ -802,7 +839,7 @@ orbital CodingChatOrbital {
 
     listens {
       CodingPreview.PREVIEW_SHOWN -> SHOWN
-      CodingConversation.ASSISTANT_ACTION -> ASKED
+      CodingConversationModel.ASSISTANT_ACTION -> ASKED
       ASKED {
         id : string!
       }
@@ -1006,6 +1043,6 @@ orbital CodingChatOrbital {
     }
   }
 
-  page "/coding" as CodingChatPage -> CodingLayout, CodingThread, CodingChatKeeper, CodingChat, CodingPreview, CodingPreviewPanel, GuestOpener, GuestSession, GuestLocal, GuestMarks
+  page "/coding" as CodingChatPage -> CodingLayout, CodingConversationModel, CodingThread, CodingChatKeeper, CodingChat, CodingPreview, CodingPreviewPanel, GuestOpener, GuestSession, GuestLocal, GuestMarks
     @label "Coding chat"
 }
