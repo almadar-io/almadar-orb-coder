@@ -23,6 +23,8 @@ type RouteCatalogRows = [RouteCatalogRow]
 type RouteSource = { path : string!, source : string! }
 type RouteKnob = { name : string!, type : string!, label : string, description : string }
 type RouteTraitKnobs = { trait : string!, knobs : [RouteKnob]! }
+type RouteHeader = { theme : string?, locales : [string]! }
+type RouteOrbitalRef = { orbital : string!, traits : [string]! }
 type RouteOutcome = { at : string!, behavior : string!, role : "organism" | "extra"!, request : string!, file : string!, code : string!, status : number!, modelCalls : number!, toolCalls : number!, promptTokens : number!, completionTokens : number! }
 type CodingPreviewLazy = { behavior : string! }
 type CodingPreviewProgram = { name : string, orbitals : [orbital]!, lazySource : CodingPreviewLazy? }
@@ -87,7 +89,7 @@ orbital CodingRouterOrbital {
         @label "Routing instructions"
         @description "The system prompt of the routing call."
         @tier "policy"
-      reuseInstructions : string = "Reuse the ready-made programs named below instead of writing them. Write a thin app: import each one with `uses <Alias> from \"<its name>\" { config { ... } }`, setting only the knobs the request asks for (their knobs are listed below), then one `orbital <Name> = <Alias>.orbitals.<Name> {}` line for each of its orbitals, and give the app the header lines they have (locales, inbound, theme, egress, net; one theme). Read each one's source with your behavior-reading tool to see its orbitals and header. Never copy or rewrite their traits. When validate says an orbital references an entity it does not map, add `entities { <Entity>: <Entity> }` to that orbital line. When reusing more than one: keep one of each orbital both bring (one landing page, account, assistant and not-found page) and import only the rest from the second; map its identity entity onto the first one's (`entities { Customer: Person }`); map its role words onto the first one's with `roles { store-manager: manager }` on each of its orbital lines; move a page path both declare (`pages { \"/checkout\": \"/shop/checkout\" -> CheckoutShell }`); and pass every import the same merged navItems."
+      reuseInstructions : string = "Reuse the ready-made programs named below instead of writing them. Write a thin app: import each one with `uses <Alias> from \"<its name>\" { config { ... } }`, setting only the knobs the request asks for (their knobs are listed below), then one `orbital <Name> = <Alias>.orbitals.<Name> {}` line for each of its orbitals, and give the app the header lines they have (locales, inbound, theme, egress, net; one theme). Each one's header (theme, locales) and its orbitals with the traits in each are listed below: do not read its source for them. Only when it declares reach (inbound, egress, net) read its app header alone, from line 1 to the header's closing `]`, and copy those lines. A trait override keeps every knob it does not name, so set only the knobs the request asks for and never restate or retune the others. Never copy or rewrite their traits. When validate says an orbital references an entity it does not map, add `entities { <Entity>: <Entity> }` to that orbital line. When reusing more than one: keep one of each orbital both bring (one landing page, account, assistant and not-found page) and import only the rest from the second; map its identity entity onto the first one's (`entities { Customer: Person }`); map its role words onto the first one's with `roles { store-manager: manager }` on each of its orbital lines; move a page path both declare (`pages { \"/checkout\": \"/shop/checkout\" -> CheckoutShell }`); and pass every import the same merged navItems."
         @label "How to reuse a ready-made program"
         @description "What the hand-off tells the agent when the route picks a cached organism, before that organism's knobs."
         @tier "policy"
@@ -221,9 +223,9 @@ orbital CodingRouterOrbital {
       CACHE_DESCRIBE_FAILED -> idle
         (emit FINISH { status: 500, code: "example-unread", body: (str/concat "the ready-made program " ?behavior " could not be described: " ?error) })
       CACHE_DESCRIBED -> fetching
-        (let ((knobs : [RouteKnob] ?knobs) (traitKnobs : [RouteTraitKnobs] (default ?traits [])) (next (+ @entity.describeIndex 1)))
+        (let ((knobs : [RouteKnob] ?knobs) (traitKnobs : [RouteTraitKnobs] (default ?traits [])) (header : RouteHeader ?header) (orbitalRefs : [RouteOrbitalRef] ?orbitals) (next (+ @entity.describeIndex 1)))
           (do
-            (set @entity.reuseText (str/concat @entity.reuseText (if (= @entity.describeIndex 0) (str/concat "\n\n--- Reuse " (if (> (array/len @entity.organisms) 1) "these ready-made programs" "this ready-made program") " ---\n" @config.reuseInstructions) "") "\n\n" ?behavior ", its knobs:\n" (str/join (array/map @knobs (fn k (str/concat "- " @k.name " (" @k.type ")" (if (= (default @k.label "") "") "" (str/concat ": " @k.label)) (if (= (default @k.description "") "") "" (str/concat " — " @k.description))))) "\n") (str/join (array/map @traitKnobs (fn t (str/concat "\n\nIts trait " @t.trait " (override with `traits { " @t.trait " { config { ... } } }` on the orbital line that imports it), knobs:\n" (str/join (array/map @t.knobs (fn k (str/concat "- " @k.name " (" @k.type ")" (if (= (default @k.label "") "") "" (str/concat ": " @k.label)) (if (= (default @k.description "") "") "" (str/concat " — " @k.description))))) "\n")))) "")))
+            (set @entity.reuseText (str/concat @entity.reuseText (if (= @entity.describeIndex 0) (str/concat "\n\n--- Reuse " (if (> (array/len @entity.organisms) 1) "these ready-made programs" "this ready-made program") " ---\n" @config.reuseInstructions) "") "\n\n" ?behavior ", its knobs:\n" (str/join (array/map @knobs (fn k (str/concat "- " @k.name " (" @k.type ")" (if (= (default @k.label "") "") "" (str/concat ": " @k.label)) (if (= (default @k.description "") "") "" (str/concat " — " @k.description))))) "\n") (str/join (array/map @traitKnobs (fn t (str/concat "\n\nIts trait " @t.trait " (override with `traits { " @t.trait " { config { ... } } }` on the orbital line that imports it), knobs:\n" (str/join (array/map @t.knobs (fn k (str/concat "- " @k.name " (" @k.type ")" (if (= (default @k.label "") "") "" (str/concat ": " @k.label)) (if (= (default @k.description "") "") "" (str/concat " — " @k.description))))) "\n")))) "") "\n\nIts header: " (if (= (default @header.theme "") "") "" (str/concat "theme " @header.theme "; ")) "locales " (str/join @header.locales ", ") ".\nIts orbitals, each with its traits (one `orbital X = Alias.orbitals.X` line per orbital):" (str/join (array/map @orbitalRefs (fn o (str/concat "\n- " @o.orbital ": " (str/join @o.traits ", ")))) "")))
             (set @entity.describeIndex @next)
             (when (< @next (array/len @entity.organisms)) (emit CACHE_DESCRIBE { key: "route", behavior: (default (array/nth @entity.organisms @next) "") }))
             (when (and (>= @next (array/len @entity.organisms)) (= @entity.extra "")) (emit REUSE_READY {}))
@@ -403,8 +405,10 @@ orbital CodingRouterOrbital {
         behavior : string!
         knobs : [RouteKnob]!
         traits : [RouteTraitKnobs]!
+        header : RouteHeader!
+        orbitals : [RouteOrbitalRef]!
       }
-        @description "std-behavior-cache: the picked organism's app-level and trait knobs."
+        @description "std-behavior-cache: the picked organism's app-level and trait knobs, its header and its orbitals with their traits."
       CACHE_DESCRIBE_FAILED {
         key : string!
         behavior : string!

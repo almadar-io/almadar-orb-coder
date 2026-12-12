@@ -17,6 +17,8 @@ uses Routing from "coder/coder-coding-router"
 type RouteCatalogRow = { behavior : string!, level : string!, description : string, capabilities : [string] }
 type RouteKnob = { name : string!, type : string!, label : string, description : string }
 type RouteTraitKnobs = { trait : string!, knobs : [RouteKnob]! }
+type RouteHeader = { theme : string?, locales : [string]! }
+type RouteOrbitalRef = { orbital : string!, traits : [string]! }
 
 orbital Agent = Coding.orbitals.CodingAgentOrbital {
   omit { LlmOrbGen, OrbGenRequest, OrbGenRequestDelay, OrbGenRequestDeadline, OrbGenHttpFrame, OrbGenHttp, LlmMasar, MasarRequest, MasarRequestDelay, MasarRequestDeadline, MasarHttpFrame, MasarHttp }
@@ -184,6 +186,8 @@ orbital Route = Routing.orbitals.CodingRouterOrbital {
           behavior : string!
           knobs : [RouteKnob]!
           traits : [RouteTraitKnobs]!
+          header : RouteHeader!
+          orbitals : [RouteOrbitalRef]!
         }
           @description "std-behavior-cache: the picked organism's knobs."
         CACHE_DESCRIBE_FAILED {
@@ -219,7 +223,7 @@ orbital Run = Evals.orbitals.StudioAgentEvals {
     AgentEvalDriver {
       config {
         runLabel: "reuse"
-        only: ["sim-astronomy-tides"]
+        only: ["sim-chemistry-rate-temperature"]
         cases: [
           { id: "reuse-booking-smilecare" kind: "create" file: "smilecare.lolo" maxRepairs: 6 checks: [{ kind: "reuses" ref: "almadar-behaviors/std-booking-solution" knobs: { appName: "SmileCare" } }] prompt: "Build a booking app for a dental clinic called SmileCare. Patients pick a dentist, book a visit and see their own appointments; the clinic's staff manage the dentists and the appointment schedule." },
           { id: "reuse-booking-smilecare-menu" kind: "create" file: "smilecare-menu.lolo" maxRepairs: 6 checks: [{ kind: "reuses" ref: "almadar-behaviors/std-booking-solution" knobs: { appName: "SmileCare" } items: [{ knob: "navItems" match: { href: "/providers" label: "Dentists" } }, { knob: "navItems" match: { href: "/book" label: "Book a cleaning" } }, { knob: "navItems" match: { href: "/admin/providers" label: "Manage dentists" } }, { knob: "navItems" match: { href: "/admin/appointments" label: "Appointments" } }, { knob: "navItems" match: { href: "/assistant/runs" label: "Assistant runs" } }] }] prompt: "Build a booking app for a dental clinic called SmileCare. Patients pick a dentist, book a cleaning and see their own appointments; the clinic's staff manage the dentists and the appointment schedule. In the menu, say Dentists where it says Providers, Book a cleaning where it says Book a visit, and Manage dentists where it says Manage providers; keep every other menu entry as it is." },
@@ -228,7 +232,8 @@ orbital Run = Evals.orbitals.StudioAgentEvals {
           { id: "reuse-booking-smilecare-offers" kind: "create" file: "smilecare-offers.lolo" maxRepairs: 6 checks: [{ kind: "reuses" ref: "almadar-behaviors/std-booking-solution" knobs: { appName: "SmileCare" } }, { kind: "field" entity: "Offer" field: "title" }, { kind: "field" entity: "Offer" field: "price" }, { kind: "field" entity: "Offer" field: "endsOn" }, { kind: "page" path: "/offers" }] prompt: "Build a booking app for a dental clinic called SmileCare. Patients pick a dentist, book a visit and see their own appointments; the clinic's staff manage the dentists and the appointment schedule. Also add a page /offers that lists this month's offers: each offer has a title, a price and the date it ends (endsOn); start with two sample offers." },
           { id: "reuse-booking-and-store-smilecare-shop" kind: "create" file: "smilecare-shop.lolo" maxRepairs: 6 checks: [{ kind: "reuses" ref: "almadar-behaviors/std-booking-solution" knobs: { appName: "SmileCare" } }, { kind: "reuses" ref: "almadar-behaviors/std-store-solution" }] prompt: "Build one app for SmileCare, a dental clinic: patients pick a dentist, book a visit and see their own appointments, and staff manage the dentists and the schedule. The clinic also runs an online shop in the same app: patients browse dental products (toothbrushes, whitening kits), add them to a cart, check out and follow their orders, and staff manage the products and orders. One sign-in and one menu for both." },
           { id: "sim-physics-pendulum" kind: "create" file: "pendulum.lolo" maxRepairs: 6 checks: [{ kind: "configures" refs: ["almadar-behaviors/learning-physics-lab", "almadar-behaviors/learning-physics"] traitKnobs: [{ trait: "PendulumSim" knob: "gravity" number: 0.125 }, { trait: "PendulumSim" knob: "length" number: 340 }] }] prompt: "Build a pendulum simulation for my physics class: gravity a quarter of the simulation's default, and the rod twice its default length, so students watch a slower swing." },
-          { id: "sim-astronomy-tides" kind: "create" file: "tides.lolo" maxRepairs: 6 checks: [{ kind: "configures" ref: "almadar-behaviors/learning-astronomy-lab" traitKnobs: [{ trait: "TidesSim" knob: "driveAmplitude" number: 3 }] }] prompt: "Build a tide simulator for my coastal science class: a semidiurnal tide (period 12.42 hours) with a 3 m amplitude, so students see high and low water twice a day." }
+          { id: "sim-astronomy-tides" kind: "create" file: "tides.lolo" maxRepairs: 6 checks: [{ kind: "configures" ref: "almadar-behaviors/learning-astronomy-lab" traitKnobs: [{ trait: "TidesSim" knob: "driveAmplitude" number: 3 }] }] prompt: "Build a tide simulator for my coastal science class: a semidiurnal tide (period 12.42 hours) with a 3 m amplitude, so students see high and low water twice a day." },
+          { id: "sim-chemistry-rate-temperature" kind: "create" file: "rate.lolo" maxRepairs: 6 checks: [{ kind: "configures" ref: "almadar-behaviors/learning-chemistry-lab" onlyKnobs: true traitKnobs: [{ trait: "RateSim" knob: "coefADefault" number: 400 }] }] prompt: "My chemistry class is studying how temperature speeds up reactions. Build a simulation where a reaction runs at 400 K by default, so students can watch the reactant get used up and then compare cooler and hotter runs." }
         ]
       }
       listens {
