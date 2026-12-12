@@ -27,6 +27,7 @@ uses Postgres from "std/behaviors/std-row-store-postgres"
 
 type RouteCatalogRow = { behavior : string!, level : string!, description : string, capabilities : [string] }
 type RouteKnob = { name : string!, type : string!, label : string, description : string }
+type RouteTraitKnobs = { trait : string!, knobs : [RouteKnob]! }
 
 orbital Rows = Postgres.orbitals.RowStorePostgresOrbital {
   traits {
@@ -255,6 +256,16 @@ orbital Route = Routing.orbitals.CodingRouterOrbital {
         RouteCache.CACHE_LIST_FAILED -> CACHE_LIST_FAILED
         RouteCache.CACHE_DESCRIBED -> CACHE_DESCRIBED
         RouteCache.CACHE_DESCRIBE_FAILED -> CACHE_DESCRIBE_FAILED
+        RouteCache.CACHE_RECORDED -> CACHE_RECORDED
+        RouteCache.CACHE_RECORD_FAILED -> CACHE_RECORD_FAILED
+        CACHE_RECORDED {
+          key : string!
+          rows : number!
+        }
+        CACHE_RECORD_FAILED {
+          key : string!
+          error : string!
+        }
         CACHE_LISTED {
           key : string!
           rows : [RouteCatalogRow]!
@@ -268,6 +279,7 @@ orbital Route = Routing.orbitals.CodingRouterOrbital {
           key : string!
           behavior : string!
           knobs : [RouteKnob]!
+          traits : [RouteTraitKnobs]!
         }
           @description "std-behavior-cache: the picked organism's knobs."
         CACHE_DESCRIBE_FAILED {

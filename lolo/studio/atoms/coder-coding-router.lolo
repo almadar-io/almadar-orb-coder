@@ -17,11 +17,13 @@ uses Shell from "std/behaviors/std-app-layout"
 uses Guest from "std/behaviors/std-guest-session"
 uses Cache from "std/behaviors/std-behavior-cache"
 
-type RouteDecision = { mode : "create" | "fix"!, brief : string!, example : string, extra : string, file : string }
+type RouteDecision = { mode : "create" | "fix"!, brief : string!, example : string, organisms : [string], file : string }
 type RouteCatalogRow = { behavior : string!, level : string!, description : string, capabilities : [string] }
 type RouteCatalogRows = [RouteCatalogRow]
 type RouteSource = { path : string!, source : string! }
 type RouteKnob = { name : string!, type : string!, label : string, description : string }
+type RouteTraitKnobs = { trait : string!, knobs : [RouteKnob]! }
+type RouteOutcome = { at : string!, behavior : string!, role : "organism" | "extra"!, request : string!, file : string!, code : string!, status : number!, modelCalls : number!, toolCalls : number!, promptTokens : number!, completionTokens : number! }
 type CodingPreviewLazy = { behavior : string! }
 type CodingPreviewProgram = { name : string, orbitals : [orbital]!, lazySource : CodingPreviewLazy? }
 type CodingPreviewRead = { program : CodingPreviewProgram! }
@@ -64,7 +66,9 @@ orbital CodingRouterOrbital {
     schema : string @description "The routing call's answer schema, with the listed examples as the enum of example." = ""
     examples : [RouteCatalogRow] = []
     example : string = ""
-    extra : string @description "On an organism route, the example the route picked for what the organism lacks; empty for none." = ""
+    extra : string @description "On an organism route, the example the route picked for what the organisms lack; empty for none." = ""
+    organisms : [string] @description "The ready-made organisms the route reuses, in the order they are described." = []
+    describeIndex : number @description "The organism being described." = 0
     reuseText : string @description "The picked organism's reuse block (the reuse instructions and its knobs), kept while the extra example is read." = ""
     catalogText : string @description "The ready-made programs as the routing call lists them, heading included, kept for the second routing call." = ""
     routeText : string @description "The routing call's text, kept to ask once more when the answer names an example that is not listed." = ""
@@ -83,7 +87,7 @@ orbital CodingRouterOrbital {
         @label "Routing instructions"
         @description "The system prompt of the routing call."
         @tier "policy"
-      reuseInstructions : string = "Reuse the ready-made program named below instead of writing one. Write a thin app: import it with `uses <Alias> from \"<its name>\" { config { ... } }`, setting only the knobs the request asks for (its knobs are listed below), then one `orbital <Name> = <Alias>.orbitals.<Name> {}` line for each of its orbitals, and give the app the same header lines it has (locales, inbound, theme, egress, net). Read its source with your behavior-reading tool to see its orbitals and header. Never copy or rewrite its traits. When validate says an orbital references an entity it does not map, add `entities { <Entity>: <Entity> }` to that orbital line."
+      reuseInstructions : string = "Reuse the ready-made programs named below instead of writing them. Write a thin app: import each one with `uses <Alias> from \"<its name>\" { config { ... } }`, setting only the knobs the request asks for (their knobs are listed below), then one `orbital <Name> = <Alias>.orbitals.<Name> {}` line for each of its orbitals, and give the app the header lines they have (locales, inbound, theme, egress, net; one theme). Read each one's source with your behavior-reading tool to see its orbitals and header. Never copy or rewrite their traits. When validate says an orbital references an entity it does not map, add `entities { <Entity>: <Entity> }` to that orbital line. When reusing more than one: keep one of each orbital both bring (one landing page, account, assistant and not-found page) and import only the rest from the second; map its identity entity onto the first one's (`entities { Customer: Person }`); map its role words onto the first one's with `roles { store-manager: manager }` on each of its orbital lines; move a page path both declare (`pages { \"/checkout\": \"/shop/checkout\" -> CheckoutShell }`); and pass every import the same merged navItems."
         @label "How to reuse a ready-made program"
         @description "What the hand-off tells the agent when the route picks a cached organism, before that organism's knobs."
         @tier "policy"
@@ -96,6 +100,9 @@ orbital CodingRouterOrbital {
 
     state idle {
       INIT -> idle
+      CACHE_RECORDED -> idle
+      CACHE_RECORD_FAILED -> idle
+        (os/stderr-write (bytes/from-string (str/concat "⇢ reuse outcome not recorded: " ?error "\n")))
       FINISH -> idle
         (emit AGENT_FINISHED { status: ?status, body: ?body, code: ?code, file: @entity.file, provider: @entity.provider, model: @entity.model, attempts: @entity.attempts, maxRepairs: @entity.maxRepairs, promptTokens: @entity.promptTokens, completionTokens: @entity.completionTokens, modelCalls: @entity.modelCalls, toolCalls: @entity.toolCalls })
       FIX_REQUESTED -> listing
@@ -118,6 +125,7 @@ orbital CodingRouterOrbital {
         (set @entity.toolCalls 0)
         (set @entity.example "")
         (set @entity.extra "")
+        (set @entity.organisms [])
         (set @entity.reasked false)
         (emit CACHE_LIST { key: "route" })
       USAGE -> idle
@@ -129,11 +137,11 @@ orbital CodingRouterOrbital {
         (emit FINISH { status: 500, code: "examples-unread", body: ?error })
       CACHE_LISTED -> routing
         (let ((rows : RouteCatalogRows ?rows)
-              (sch (json/stringify { type: "object", properties: { mode: { type: "string", enum: ["create", "fix"] }, brief: { type: "string" }, example: { type: "string", enum: (array/concat [""] (array/map ?rows (fn r @r.behavior))) }, extra: { type: "string", enum: (array/concat [""] (array/map (array/filter ?rows (fn r (!= @r.level "organism"))) (fn r @r.behavior))) }, file: { type: "string" } }, required: (if @entity.naming ["mode", "brief", "example", "extra", "file"] ["mode", "brief", "example", "extra"]), additionalProperties: false })))
+              (sch (json/stringify { type: "object", properties: { mode: { type: "string", enum: ["create", "fix"] }, brief: { type: "string" }, example: { type: "string", enum: (array/concat [""] (array/map (array/filter ?rows (fn r (!= @r.level "organism"))) (fn r @r.behavior))) }, organisms: { type: "array", items: { type: "string", enum: (array/map (array/filter ?rows (fn r (= @r.level "organism"))) (fn r @r.behavior)) } }, file: { type: "string" } }, required: (if @entity.naming ["mode", "brief", "example", "organisms", "file"] ["mode", "brief", "example", "organisms"]), additionalProperties: false })))
           (do
             (set @entity.examples @rows)
             (set @entity.schema @sch)
-            (let ((cat (str/concat "Ready-made programs (on a create, set example to the one closest to the request; on a fix, set it to \"\"). An organism is a whole app the agent reuses as it is and only configures; any other is an example the agent adapts. When example is an organism and the request also needs something the organism lacks (a page, a record or a list of its own), set extra to the example closest to that part; otherwise set extra to \"\":\n" (str/join (array/map @rows (fn r (str/concat "- " @r.behavior " (" @r.level "): " (default @r.description "") (if (> (array/len (default @r.capabilities [])) 0) (str/concat " Capabilities: " (str/join (default @r.capabilities []) ", ")) "")))) "\n"))))
+            (let ((cat (str/concat "Ready-made programs. An organism is a whole app the agent reuses as it is and only configures; any other is an example the agent adapts. On a create, set organisms to the organisms the request reuses (one, or several when it spans several apps; [] when none fits) and example to the example closest to what the request needs beyond them (or, with no organism, to the request itself), or to \"\". On a fix, set organisms to [] and example to \"\":\n" (str/join (array/map @rows (fn r (str/concat "- " @r.behavior " (" @r.level "): " (default @r.description "") (if (> (array/len (default @r.capabilities [])) 0) (str/concat " Capabilities: " (str/join (default @r.capabilities []) ", ")) "")))) "\n"))))
             (let ((txt (str/concat "File: " (if @entity.naming "none yet. Name it in file: a short lowercase name for the program, ending in .lolo, with no folder (for example tasks.lolo)." @entity.file) (if (and @entity.create (not @entity.naming)) " (it may not exist yet)" "") "\n\nRequest:\n" @entity.prompt "\n\n" @cat)))
               (do
                 (set @entity.catalogText @cat)
@@ -156,7 +164,7 @@ orbital CodingRouterOrbital {
       EXTRACTED -> idle when (and (!= (json/parse ?json RouteDecision) null) (or (not @entity.naming) (and (str/endsWith (default (object/get (json/parse ?json RouteDecision) "file" "") "") ".lolo") (> (str/len (default (object/get (json/parse ?json RouteDecision) "file" "") "")) 5) (not (str/includes (default (object/get (json/parse ?json RouteDecision) "file" "") "") "/")) (not (str/includes (default (object/get (json/parse ?json RouteDecision) "file" "") "") "\\")) (not (str/includes (default (object/get (json/parse ?json RouteDecision) "file" "") "") "..")))) (= (object/get (json/parse ?json RouteDecision) "mode" "") "create") (!= (default (object/get (json/parse ?json RouteDecision) "example" "") "") "") (or @entity.create @entity.naming) (not (array/includes (array/map @entity.examples (fn r @r.behavior)) (default (object/get (json/parse ?json RouteDecision) "example" "") ""))) @entity.reasked)
         (set @entity.modelCalls (+ @entity.modelCalls 1))
         (emit FINISH { status: 422, code: "example-unlisted", body: (str/concat "the router twice named an example program that is not listed: " (default (object/get (json/parse ?json RouteDecision) "example" "") "")) })
-      EXTRACTED -> fetching when (and (!= (json/parse ?json RouteDecision) null) (or (not @entity.naming) (and (str/endsWith (default (object/get (json/parse ?json RouteDecision) "file" "") "") ".lolo") (> (str/len (default (object/get (json/parse ?json RouteDecision) "file" "") "")) 5) (not (str/includes (default (object/get (json/parse ?json RouteDecision) "file" "") "") "/")) (not (str/includes (default (object/get (json/parse ?json RouteDecision) "file" "") "") "\\")) (not (str/includes (default (object/get (json/parse ?json RouteDecision) "file" "") "") "..")))) (= (object/get (json/parse ?json RouteDecision) "mode" "") "create") (!= (default (object/get (json/parse ?json RouteDecision) "example" "") "") "") (or @entity.create @entity.naming) (array/includes (array/map @entity.examples (fn r @r.behavior)) (default (object/get (json/parse ?json RouteDecision) "example" "") "")) (not (array/includes (array/map (array/filter @entity.examples (fn r (= @r.level "organism"))) (fn r @r.behavior)) (default (object/get (json/parse ?json RouteDecision) "example" "") ""))))
+      EXTRACTED -> fetching when (and (!= (json/parse ?json RouteDecision) null) (or (not @entity.naming) (and (str/endsWith (default (object/get (json/parse ?json RouteDecision) "file" "") "") ".lolo") (> (str/len (default (object/get (json/parse ?json RouteDecision) "file" "") "")) 5) (not (str/includes (default (object/get (json/parse ?json RouteDecision) "file" "") "") "/")) (not (str/includes (default (object/get (json/parse ?json RouteDecision) "file" "") "") "\\")) (not (str/includes (default (object/get (json/parse ?json RouteDecision) "file" "") "") "..")))) (= (object/get (json/parse ?json RouteDecision) "mode" "") "create") (!= (default (object/get (json/parse ?json RouteDecision) "example" "") "") "") (or @entity.create @entity.naming) (array/includes (array/map @entity.examples (fn r @r.behavior)) (default (object/get (json/parse ?json RouteDecision) "example" "") "")) (not (array/includes (array/map (array/filter @entity.examples (fn r (= @r.level "organism"))) (fn r @r.behavior)) (default (object/get (json/parse ?json RouteDecision) "example" "") ""))) (not (> (array/len (default (object/get (json/parse ?json RouteDecision) "organisms" []) [])) 0)))
         (let ((d (json/parse ?json RouteDecision)))
           (do
             (set @entity.modelCalls (+ @entity.modelCalls 1))
@@ -165,17 +173,26 @@ orbital CodingRouterOrbital {
             (set @entity.example (default @d.example ""))
             (when @entity.naming (do (set @entity.file (os/path-join @entity.folder (default @d.file ""))) (set @entity.create true) (set @entity.naming false)))
             (behavior/source { behavior: (default @d.example "") } { file: true, emit: { success: EXAMPLE_READ, failure: EXAMPLE_UNREAD } })))
-      EXTRACTED -> fetching when (and (!= (json/parse ?json RouteDecision) null) (or (not @entity.naming) (and (str/endsWith (default (object/get (json/parse ?json RouteDecision) "file" "") "") ".lolo") (> (str/len (default (object/get (json/parse ?json RouteDecision) "file" "") "")) 5) (not (str/includes (default (object/get (json/parse ?json RouteDecision) "file" "") "") "/")) (not (str/includes (default (object/get (json/parse ?json RouteDecision) "file" "") "") "\\")) (not (str/includes (default (object/get (json/parse ?json RouteDecision) "file" "") "") "..")))) (= (object/get (json/parse ?json RouteDecision) "mode" "") "create") (!= (default (object/get (json/parse ?json RouteDecision) "example" "") "") "") (or @entity.create @entity.naming) (array/includes (array/map (array/filter @entity.examples (fn r (= @r.level "organism"))) (fn r @r.behavior)) (default (object/get (json/parse ?json RouteDecision) "example" "") "")))
+      EXTRACTED -> idle when (and (!= (json/parse ?json RouteDecision) null) (or (not @entity.naming) (and (str/endsWith (default (object/get (json/parse ?json RouteDecision) "file" "") "") ".lolo") (> (str/len (default (object/get (json/parse ?json RouteDecision) "file" "") "")) 5) (not (str/includes (default (object/get (json/parse ?json RouteDecision) "file" "") "") "/")) (not (str/includes (default (object/get (json/parse ?json RouteDecision) "file" "") "") "\\")) (not (str/includes (default (object/get (json/parse ?json RouteDecision) "file" "") "") "..")))) (= (object/get (json/parse ?json RouteDecision) "mode" "") "create") (> (array/len (default (object/get (json/parse ?json RouteDecision) "organisms" []) [])) 0) (not (array/every (default (object/get (json/parse ?json RouteDecision) "organisms" []) []) (fn o (array/includes (array/map (array/filter @entity.examples (fn r (= @r.level "organism"))) (fn r @r.behavior)) @o)))) (or @entity.create @entity.naming))
+        (set @entity.modelCalls (+ @entity.modelCalls 1))
+        (emit FINISH { status: 422, code: "organism-unlisted", body: (str/concat "the router named a ready-made program that is not a listed organism: " (str/join (array/filter (default (object/get (json/parse ?json RouteDecision) "organisms" []) []) (fn o (not (array/includes (array/map (array/filter @entity.examples (fn r (= @r.level "organism"))) (fn r @r.behavior)) @o)))) ", ")) })
+      EXTRACTED -> idle when (and (!= (json/parse ?json RouteDecision) null) (or (not @entity.naming) (and (str/endsWith (default (object/get (json/parse ?json RouteDecision) "file" "") "") ".lolo") (> (str/len (default (object/get (json/parse ?json RouteDecision) "file" "") "")) 5) (not (str/includes (default (object/get (json/parse ?json RouteDecision) "file" "") "") "/")) (not (str/includes (default (object/get (json/parse ?json RouteDecision) "file" "") "") "\\")) (not (str/includes (default (object/get (json/parse ?json RouteDecision) "file" "") "") "..")))) (= (object/get (json/parse ?json RouteDecision) "mode" "") "create") (not (> (array/len (default (object/get (json/parse ?json RouteDecision) "organisms" []) [])) 0)) (!= (default (object/get (json/parse ?json RouteDecision) "example" "") "") "") (or @entity.create @entity.naming) (array/includes (array/map (array/filter @entity.examples (fn r (= @r.level "organism"))) (fn r @r.behavior)) (default (object/get (json/parse ?json RouteDecision) "example" "") "")))
+        (set @entity.modelCalls (+ @entity.modelCalls 1))
+        (emit FINISH { status: 422, code: "organism-as-example", body: (str/concat "the router named the organism " (default (object/get (json/parse ?json RouteDecision) "example" "") "") " as an example to adapt; an organism is reused through organisms") })
+      EXTRACTED -> fetching when (and (!= (json/parse ?json RouteDecision) null) (or (not @entity.naming) (and (str/endsWith (default (object/get (json/parse ?json RouteDecision) "file" "") "") ".lolo") (> (str/len (default (object/get (json/parse ?json RouteDecision) "file" "") "")) 5) (not (str/includes (default (object/get (json/parse ?json RouteDecision) "file" "") "") "/")) (not (str/includes (default (object/get (json/parse ?json RouteDecision) "file" "") "") "\\")) (not (str/includes (default (object/get (json/parse ?json RouteDecision) "file" "") "") "..")))) (= (object/get (json/parse ?json RouteDecision) "mode" "") "create") (> (array/len (default (object/get (json/parse ?json RouteDecision) "organisms" []) [])) 0) (array/every (default (object/get (json/parse ?json RouteDecision) "organisms" []) []) (fn o (array/includes (array/map (array/filter @entity.examples (fn r (= @r.level "organism"))) (fn r @r.behavior)) @o))) (or @entity.create @entity.naming) (or (= (default (object/get (json/parse ?json RouteDecision) "example" "") "") "") (array/includes (array/map (array/filter @entity.examples (fn r (!= @r.level "organism"))) (fn r @r.behavior)) (default (object/get (json/parse ?json RouteDecision) "example" "") ""))))
         (let ((d (json/parse ?json RouteDecision)))
           (do
             (set @entity.modelCalls (+ @entity.modelCalls 1))
             (set @entity.mode @d.mode)
             (set @entity.brief @d.brief)
             (set @entity.example (default @d.example ""))
-            (set @entity.extra (default @d.extra ""))
+            (set @entity.extra (default @d.example ""))
+            (set @entity.organisms (default @d.organisms []))
+            (set @entity.describeIndex 0)
+            (set @entity.reuseText "")
             (when @entity.naming (do (set @entity.file (os/path-join @entity.folder (default @d.file ""))) (set @entity.create true) (set @entity.naming false)))
-            (emit CACHE_DESCRIBE { key: "route", behavior: (default @d.example "") })))
-      EXTRACTED -> delegating when (and (!= (json/parse ?json RouteDecision) null) (or (not @entity.naming) (and (str/endsWith (default (object/get (json/parse ?json RouteDecision) "file" "") "") ".lolo") (> (str/len (default (object/get (json/parse ?json RouteDecision) "file" "") "")) 5) (not (str/includes (default (object/get (json/parse ?json RouteDecision) "file" "") "") "/")) (not (str/includes (default (object/get (json/parse ?json RouteDecision) "file" "") "") "\\")) (not (str/includes (default (object/get (json/parse ?json RouteDecision) "file" "") "") "..")))) (not (and (= (object/get (json/parse ?json RouteDecision) "mode" "") "create") (!= (default (object/get (json/parse ?json RouteDecision) "example" "") "") "") (or @entity.create @entity.naming))))
+            (emit CACHE_DESCRIBE { key: "route", behavior: (default (array/first (default @d.organisms [])) "") })))
+      EXTRACTED -> delegating when (and (!= (json/parse ?json RouteDecision) null) (or (not @entity.naming) (and (str/endsWith (default (object/get (json/parse ?json RouteDecision) "file" "") "") ".lolo") (> (str/len (default (object/get (json/parse ?json RouteDecision) "file" "") "")) 5) (not (str/includes (default (object/get (json/parse ?json RouteDecision) "file" "") "") "/")) (not (str/includes (default (object/get (json/parse ?json RouteDecision) "file" "") "") "\\")) (not (str/includes (default (object/get (json/parse ?json RouteDecision) "file" "") "") "..")))) (not (and (= (object/get (json/parse ?json RouteDecision) "mode" "") "create") (or (!= (default (object/get (json/parse ?json RouteDecision) "example" "") "") "") (> (array/len (default (object/get (json/parse ?json RouteDecision) "organisms" []) [])) 0)) (or @entity.create @entity.naming))))
         (let ((d (json/parse ?json RouteDecision)))
         (let ((fl (if @entity.naming (os/path-join @entity.folder (default @d.file "")) @entity.file)) (named @entity.naming))
           (do
@@ -202,25 +219,25 @@ orbital CodingRouterOrbital {
       EXAMPLE_UNREAD -> idle
         (emit FINISH { status: 500, code: "example-unread", body: (str/concat "the example program " @entity.example " could not be read: " ?error) })
       CACHE_DESCRIBE_FAILED -> idle
-        (emit FINISH { status: 500, code: "example-unread", body: (str/concat "the ready-made program " @entity.example " could not be described: " ?error) })
-      CACHE_DESCRIBED -> idle when (and (!= @entity.extra "") (not (array/includes (array/map (array/filter @entity.examples (fn r (!= @r.level "organism"))) (fn r @r.behavior)) @entity.extra)))
-        (emit FINISH { status: 422, code: "extra-unlisted", body: (str/concat "the router named an extra example that is not a listed example program: " @entity.extra) })
-      CACHE_DESCRIBED -> fetching when (or (= @entity.extra "") (array/includes (array/map (array/filter @entity.examples (fn r (!= @r.level "organism"))) (fn r @r.behavior)) @entity.extra))
-        (let ((knobs : [RouteKnob] ?knobs))
+        (emit FINISH { status: 500, code: "example-unread", body: (str/concat "the ready-made program " ?behavior " could not be described: " ?error) })
+      CACHE_DESCRIBED -> fetching
+        (let ((knobs : [RouteKnob] ?knobs) (traitKnobs : [RouteTraitKnobs] (default ?traits [])) (next (+ @entity.describeIndex 1)))
           (do
-            (set @entity.reuseText (str/concat "\n\n--- Reuse the ready-made program " @entity.example " ---\n" @config.reuseInstructions "\n\nIts knobs:\n" (str/join (array/map @knobs (fn k (str/concat "- " @k.name " (" @k.type ")" (if (= (default @k.label "") "") "" (str/concat ": " @k.label)) (if (= (default @k.description "") "") "" (str/concat " — " @k.description))))) "\n")))
-            (when (= @entity.extra "") (emit REUSE_READY {}))
-            (when (!= @entity.extra "") (behavior/source { behavior: @entity.extra } { file: true, emit: { success: EXTRA_READ, failure: EXTRA_UNREAD } }))))
+            (set @entity.reuseText (str/concat @entity.reuseText (if (= @entity.describeIndex 0) (str/concat "\n\n--- Reuse " (if (> (array/len @entity.organisms) 1) "these ready-made programs" "this ready-made program") " ---\n" @config.reuseInstructions) "") "\n\n" ?behavior ", its knobs:\n" (str/join (array/map @knobs (fn k (str/concat "- " @k.name " (" @k.type ")" (if (= (default @k.label "") "") "" (str/concat ": " @k.label)) (if (= (default @k.description "") "") "" (str/concat " — " @k.description))))) "\n") (str/join (array/map @traitKnobs (fn t (str/concat "\n\nIts trait " @t.trait " (override with `traits { " @t.trait " { config { ... } } }` on the orbital line that imports it), knobs:\n" (str/join (array/map @t.knobs (fn k (str/concat "- " @k.name " (" @k.type ")" (if (= (default @k.label "") "") "" (str/concat ": " @k.label)) (if (= (default @k.description "") "") "" (str/concat " — " @k.description))))) "\n")))) "")))
+            (set @entity.describeIndex @next)
+            (when (< @next (array/len @entity.organisms)) (emit CACHE_DESCRIBE { key: "route", behavior: (default (array/nth @entity.organisms @next) "") }))
+            (when (and (>= @next (array/len @entity.organisms)) (= @entity.extra "")) (emit REUSE_READY {}))
+            (when (and (>= @next (array/len @entity.organisms)) (!= @entity.extra "")) (behavior/source { behavior: @entity.extra } { file: true, emit: { success: EXTRA_READ, failure: EXTRA_UNREAD } }))))
       REUSE_READY -> delegating
         (emit HANDOFF_REQUESTED { prompt: (str/concat @entity.brief @entity.reuseText (if (= @entity.failure "") "" (str/concat "\n\n--- The earlier hand-off failed " @entity.failure)) "\n\n--- The request as it was given ---\n" @entity.prompt), file: @entity.file, provider: @entity.provider, model: @entity.model, scope: [@entity.file], maxRepairs: @entity.maxRepairs, create: true })
-        (emit HANDOFF_LOG { mode: @entity.mode, brief: (str/concat @entity.brief " [reuse " @entity.example "]") })
+        (emit HANDOFF_LOG { mode: @entity.mode, brief: (str/concat @entity.brief " [reuse " (str/join @entity.organisms ", ") "]") })
       EXTRA_UNREAD -> idle
         (emit FINISH { status: 500, code: "example-unread", body: (str/concat "the example program " @entity.extra " could not be read: " ?error) })
       EXTRA_READ -> delegating
         (let ((src : RouteSource (default (as ?result RouteSource) { path: "", source: "" })))
           (do
-            (emit HANDOFF_REQUESTED { prompt: (str/concat @entity.brief @entity.reuseText "\n\n--- An example program for what the ready-made program lacks (" @entity.extra "; write that part as an orbital of its own beside the reused ones, adapt it, do not copy what the request does not ask for) ---\n" @src.source (if (= @entity.failure "") "" (str/concat "\n\n--- The earlier hand-off failed " @entity.failure)) "\n\n--- The request as it was given ---\n" @entity.prompt), file: @entity.file, provider: @entity.provider, model: @entity.model, scope: [@entity.file], maxRepairs: @entity.maxRepairs, create: true })
-            (emit HANDOFF_LOG { mode: @entity.mode, brief: (str/concat @entity.brief " [reuse " @entity.example " + example " @entity.extra "]") })))
+            (emit HANDOFF_REQUESTED { prompt: (str/concat @entity.brief @entity.reuseText "\n\n--- An example program for what the ready-made programs lack (" @entity.extra "; write that part as an orbital of its own beside the reused ones, adapt it, do not copy what the request does not ask for) ---\n" @src.source (if (= @entity.failure "") "" (str/concat "\n\n--- The earlier hand-off failed " @entity.failure)) "\n\n--- The request as it was given ---\n" @entity.prompt), file: @entity.file, provider: @entity.provider, model: @entity.model, scope: [@entity.file], maxRepairs: @entity.maxRepairs, create: true })
+            (emit HANDOFF_LOG { mode: @entity.mode, brief: (str/concat @entity.brief " [reuse " (str/join @entity.organisms ", ") " + example " @entity.extra "]") })))
       EXAMPLE_READ -> delegating
         (let ((src : RouteSource (default (as ?result RouteSource) { path: "", source: "" })))
           (do
@@ -248,6 +265,7 @@ orbital CodingRouterOrbital {
         (set @entity.completionTokens (+ @entity.completionTokens ?completionTokens))
         (set @entity.modelCalls (+ @entity.modelCalls ?modelCalls))
         (set @entity.toolCalls (+ @entity.toolCalls ?toolCalls))
+        (when (> (array/len @entity.organisms) 0) (emit CACHE_RECORD { key: "route", rows: (array/concat (array/map @entity.organisms (fn b { at: (time/format @now "YYYY-MM-DD HH:mm:ss"), behavior: @b, role: "organism", request: @entity.prompt, file: @entity.file, code: ?code, status: ?status, modelCalls: (+ @entity.modelCalls ?modelCalls), toolCalls: (+ @entity.toolCalls ?toolCalls), promptTokens: (+ @entity.promptTokens ?promptTokens), completionTokens: (+ @entity.completionTokens ?completionTokens) })) (if (= @entity.extra "") [] [{ at: (time/format @now "YYYY-MM-DD HH:mm:ss"), behavior: @entity.extra, role: "extra", request: @entity.prompt, file: @entity.file, code: ?code, status: ?status, modelCalls: (+ @entity.modelCalls ?modelCalls), toolCalls: (+ @entity.toolCalls ?toolCalls), promptTokens: (+ @entity.promptTokens ?promptTokens), completionTokens: (+ @entity.completionTokens ?completionTokens) }])) }))
         (emit FINISH { status: ?status, code: ?code, body: ?body })
     }
 
@@ -272,6 +290,12 @@ orbital CodingRouterOrbital {
         behavior : string!
       }
         @description "Ask the route's std-behavior-cache for a picked organism's knobs."
+        @tier "internal"
+      CACHE_RECORD -> external {
+        key : string!
+        rows : [RouteOutcome]!
+      }
+        @description "Ask the route's std-behavior-cache to log each reused behavior's outcome."
         @tier "internal"
       REUSE_READY {
       }
@@ -355,6 +379,16 @@ orbital CodingRouterOrbital {
       RouteCache.CACHE_LIST_FAILED -> CACHE_LIST_FAILED
       RouteCache.CACHE_DESCRIBED -> CACHE_DESCRIBED
       RouteCache.CACHE_DESCRIBE_FAILED -> CACHE_DESCRIBE_FAILED
+      RouteCache.CACHE_RECORDED -> CACHE_RECORDED
+      RouteCache.CACHE_RECORD_FAILED -> CACHE_RECORD_FAILED
+      CACHE_RECORDED {
+        key : string!
+        rows : number!
+      }
+      CACHE_RECORD_FAILED {
+        key : string!
+        error : string!
+      }
       CACHE_LISTED {
         key : string!
         rows : [RouteCatalogRow]!
@@ -368,8 +402,9 @@ orbital CodingRouterOrbital {
         key : string!
         behavior : string!
         knobs : [RouteKnob]!
+        traits : [RouteTraitKnobs]!
       }
-        @description "std-behavior-cache: the picked organism's knobs."
+        @description "std-behavior-cache: the picked organism's app-level and trait knobs."
       CACHE_DESCRIBE_FAILED {
         key : string!
         behavior : string!
@@ -411,6 +446,7 @@ orbital CodingRouterOrbital {
     listens {
       Router.CACHE_LIST -> CACHE_LIST
       Router.CACHE_DESCRIBE -> CACHE_DESCRIBE
+      Router.CACHE_RECORD -> CACHE_RECORD
     }
   }
 
