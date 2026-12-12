@@ -15,7 +15,7 @@ uses Evals from "coder/coder-agent-evals"
 uses Routing from "coder/coder-coding-router"
 
 type RouteCatalogRow = { behavior : string!, level : string!, description : string, capabilities : [string] }
-type RouteKnob = { name : string!, type : string!, label : string, description : string, defaultText : string }
+type RouteKnob = { name : string!, type : string!, label : string, description : string, defaultText : string, values : [string] }
 type RouteTraitKnobs = { trait : string!, knobs : [RouteKnob]! }
 type RouteNetGrant = { target : string!, kinds : [string]! }
 type RouteHeader = { theme : string?, locales : [string]!, inbound : [string]!, egress : [string]!, net : [RouteNetGrant]! }
