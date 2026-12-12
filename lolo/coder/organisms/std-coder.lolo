@@ -26,9 +26,10 @@ uses Server from "std/behaviors/std-http-server"
 uses Postgres from "std/behaviors/std-row-store-postgres"
 
 type RouteCatalogRow = { behavior : string!, level : string!, description : string, capabilities : [string] }
-type RouteKnob = { name : string!, type : string!, label : string, description : string }
+type RouteKnob = { name : string!, type : string!, label : string, description : string, defaultText : string }
 type RouteTraitKnobs = { trait : string!, knobs : [RouteKnob]! }
-type RouteHeader = { theme : string?, locales : [string]! }
+type RouteNetGrant = { target : string!, kinds : [string]! }
+type RouteHeader = { theme : string?, locales : [string]!, inbound : [string]!, egress : [string]!, net : [RouteNetGrant]! }
 type RouteOrbitalRef = { orbital : string!, traits : [string]! }
 
 orbital Rows = Postgres.orbitals.RowStorePostgresOrbital {
