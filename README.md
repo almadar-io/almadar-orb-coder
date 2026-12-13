@@ -108,7 +108,7 @@ Fixed in the program, changed by editing it:
 
 - [`lolo/coder/atoms/coder-workbench.lolo`](lolo/coder/atoms/coder-workbench.lolo): the page, the runs and the hand-off to the router.
 - [`lolo/coder/organisms/std-coder.lolo`](lolo/coder/organisms/std-coder.lolo): the whole app (the workbench, the router and the agent), with the model at `127.0.0.1:1234`. `coder.lolo` composes it and points the model calls at `LLM_HOST`.
-- [`lolo/studio/`](lolo/studio), [`lolo/examples/`](lolo/examples) and [`lolo/evals/`](lolo/evals): the coding agent, the router, the example programs the router picks from, and the evals that measure them. They are copies of the Almadar behaviors, refreshed with `node scripts/sync-behaviors.mjs` inside the Almadar monorepo.
+- [`lolo/studio/`](lolo/studio), [`lolo/examples/`](lolo/examples) and [`lolo/evals/`](lolo/evals): the coding agent, the router, the example programs the router picks from, and the evals that measure them. They are copies of the Almadar behaviors, refreshed with `npm run sync` inside the Almadar monorepo (it runs the monorepo's `scripts/sync-public-repo.mjs` with the `orb.sync` list in `package.json`).
 
 After an edit:
 

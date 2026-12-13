@@ -20,11 +20,92 @@
   "orb": {
     "prefix": "coder",
     "source": "lolo",
-    "language": "^1.7"
+    "language": "^1.7",
+    "sync": {
+      "roots": [
+        "studio-coding-agent",
+        "studio-coding-router",
+        "coding-agent",
+        "studio-agent-evals",
+        "std-orb-docex-counter",
+        "std-orb-docex-dashboard",
+        "std-orb-docex-expense",
+        "std-orb-docex-greeting",
+        "std-orb-docex-library",
+        "std-orb-docex-notes",
+        "std-orb-docex-picker",
+        "std-orb-docex-relay",
+        "std-orb-docex-stopwatch",
+        "std-orb-docex-tasks",
+        "std-orb-docex-thermostat",
+        "eval-creator",
+        "eval-fixer",
+        "eval-reuse",
+        "eval-router-fail",
+        "eval-router-hard",
+        "eval-router-harder",
+        "eval-router-hardest",
+        "eval-router"
+      ],
+      "rename": {
+        "studio-coding-agent": "coder-coding-agent",
+        "studio-coding-router": "coder-coding-router",
+        "coding-agent": "coder-coding-agent-spec",
+        "studio-agent-evals": "coder-agent-evals",
+        "std-orb-docex-counter": "coder-docex-counter",
+        "std-orb-docex-dashboard": "coder-docex-dashboard",
+        "std-orb-docex-expense": "coder-docex-expense",
+        "std-orb-docex-greeting": "coder-docex-greeting",
+        "std-orb-docex-library": "coder-docex-library",
+        "std-orb-docex-notes": "coder-docex-notes",
+        "std-orb-docex-picker": "coder-docex-picker",
+        "std-orb-docex-relay": "coder-docex-relay",
+        "std-orb-docex-stopwatch": "coder-docex-stopwatch",
+        "std-orb-docex-tasks": "coder-docex-tasks",
+        "std-orb-docex-thermostat": "coder-docex-thermostat"
+      },
+      "place": {
+        "studio-coding-agent": "studio/atoms",
+        "studio-coding-router": "studio/atoms",
+        "coding-agent": "studio/atoms",
+        "studio-agent-evals": "studio/atoms",
+        "std-orb-docex-counter": "examples/atoms",
+        "std-orb-docex-dashboard": "examples/atoms",
+        "std-orb-docex-expense": "examples/atoms",
+        "std-orb-docex-greeting": "examples/atoms",
+        "std-orb-docex-library": "examples/atoms",
+        "std-orb-docex-notes": "examples/atoms",
+        "std-orb-docex-picker": "examples/atoms",
+        "std-orb-docex-relay": "examples/atoms",
+        "std-orb-docex-stopwatch": "examples/atoms",
+        "std-orb-docex-tasks": "examples/atoms",
+        "std-orb-docex-thermostat": "examples/atoms",
+        "eval-creator": "evals",
+        "eval-fixer": "evals",
+        "eval-reuse": "evals",
+        "eval-router-fail": "evals",
+        "eval-router-hard": "evals",
+        "eval-router-harder": "evals",
+        "eval-router-hardest": "evals",
+        "eval-router": "evals"
+      },
+      "rewrites": [
+        [
+          "\"almadar-behaviors/websites\"",
+          "\"coder/examples\""
+        ]
+      ],
+      "dirs": [
+        [
+          "studio/evals/cases",
+          "evals/cases"
+        ]
+      ]
+    }
   },
   "scripts": {
     "setup": "node scripts/setup.mjs",
-    "sync": "node scripts/sync-behaviors.mjs",
+    "sync": "node ../../scripts/sync-public-repo.mjs --repo .",
     "build": "node scripts/build-app.mjs --organism lolo/coder/organisms/coder.lolo --out dist/client --program dist/app.orb",
     "start": "sh scripts/start-app.sh",
     "test": "node --test scripts/*.test.mjs"

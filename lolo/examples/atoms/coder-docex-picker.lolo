@@ -27,11 +27,24 @@ orbital PickerOrbital {
     }
   }
 
+  trait BookShelfModel = Browse.traits.BrowseItemModel -> Book [client] {
+    listens {
+      BookShelf.REFETCH_QUERY_PRESSED -> REFETCH_QUERY
+      BookShelf.REFETCH_FILTER_PRESSED -> REFETCH_FILTER
+      BookShelf.REFETCH_PAGE_PRESSED -> REFETCH_PAGE
+      BookShelf.BROWSE_RESHOW_PRESSED -> BROWSE_RESHOW
+    }
+  }
+
   trait BookShelf = Browse.traits.BrowseItemBrowse -> Book [client] {
     config {
       browseLook: feed
       bodySearch: false
       fields: [{ name: "name", label: "Title", variant: h3 }, { name: "author", label: "Author", variant: caption }]
+    }
+
+    listens {
+      BookShelfModel.BROWSE_SCENE -> BROWSE_SCENE
     }
   }
 
@@ -53,5 +66,5 @@ orbital PickerOrbital {
     }
   }
 
-  page "/picker" -> PickerPage, BookPicked
+  page "/picker" -> PickerPage, BookShelfModel, BookPicked
 }
