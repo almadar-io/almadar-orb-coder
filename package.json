@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "description": "Orb Coder: describe a small app, or hand it a .lolo program that no longer validates, and a coding agent on your own model writes or repairs it until orb validate reports 0 errors and 0 warnings. A .lolo program served by Orb.",
   "type": "module",
-  "license": "FSL-1.1-ALv2",
+  "license": "MIT",
   "homepage": "https://coder.almadar.io",
   "files": [
     "lolo",
