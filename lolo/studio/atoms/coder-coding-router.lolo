@@ -89,7 +89,7 @@ orbital CodingRouterOrbital {
     reasked : boolean = false
   }
 
-  trait Router -> RouterRun [optimistic] {
+  trait Router -> RouterRun {
     config {
       defaultModel : string = @config.model
         @label "Model when the request names none"
@@ -864,7 +864,9 @@ orbital CodingChatOrbital {
     }
   }
   trait GuestLocal = Guest.traits.GuestLocal {}
-  trait GuestMarks = Guest.traits.GuestMarks {}
+  trait GuestPersonas = Guest.traits.GuestPersonas {}
+  trait GuestPlan = Guest.traits.GuestPlan {}
+  trait GuestPlanStream = Guest.traits.GuestPlanStream {}
   trait GuestStage = Guest.traits.GuestStage {
     config {
       traceButton: false
@@ -1043,6 +1045,7 @@ orbital CodingChatOrbital {
     }
   }
 
-  page "/coding" as CodingChatPage -> CodingLayout, CodingConversationModel, CodingThread, CodingChatKeeper, CodingChat, CodingPreview, CodingPreviewPanel, GuestOpener, GuestSession, GuestLocal, GuestMarks
+  page "/coding" as CodingChatPage -> CodingLayout, CodingConversationModel, CodingThread, CodingChatKeeper, CodingChat, CodingPreview, CodingPreviewPanel, GuestOpener, GuestSession, GuestLocal, GuestPersonas
     @label "Coding chat"
+  page boot as GuestPlanBoot -> GuestPlan, GuestPlanStream
 }

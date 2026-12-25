@@ -176,7 +176,7 @@ orbital CodingAgentOrbital {
     toolCalls : number @description "Tool calls over every turn of the run." = 0
   }
 
-  trait CodingAgent -> CodingRun [optimistic] {
+  trait CodingAgent -> CodingRun {
     config {
       commandLine : boolean = true
         @label "Serve the command line"
@@ -497,7 +497,7 @@ orbital CodingAgentOrbital {
   trait PdfCli = Files.traits.PdfCli {
   }
 
-  trait CodingTools -> CodingRun [optimistic] {
+  trait CodingTools -> CodingRun {
     config {
       commands : [string] = ["orb", "git", "pnpm"]
         @label "Commands the agent may ask to run"
@@ -1015,7 +1015,7 @@ orbital CodingAgentOrbital {
     }
   }
 
-  trait LlmRoute -> CodingRun [optimistic] {
+  trait LlmRoute -> CodingRun {
     initial: ready
 
     state ready {
@@ -1752,7 +1752,7 @@ orbital CodingAgentOrbital {
     }
   }
 
-  trait BehaviorSearch -> CodingSearch [optimistic] {
+  trait BehaviorSearch -> CodingSearch {
     config {
       scope : [string] = ["almadar-std"]
         @label "Where to search"
