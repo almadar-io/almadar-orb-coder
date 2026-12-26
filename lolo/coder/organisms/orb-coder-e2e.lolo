@@ -1,0 +1,149 @@
+app orb-coder-e2e [
+  version: "1.0.0",
+  exec: [env ORB_CHROME],
+  env: ["ORB_CHROME", "ORB_E2E_SECRET"],
+  fs: { cwd: ".orbital/**": [read, write, create], cwd: ".orbital": [create] },
+  net: { "127.0.0.1:9377": [tcp] },
+  description: "Orb Coder end to end in a real headless Chrome against the Orb Coder the local box serves (http://coder.localhost:8088): one person signs in, asks for a program and finds the chat again after a reload and opens the written program with Preview; a second person signs in and does not see it. The shared local test password is the ORB_E2E_SECRET environment variable, never printed. Run from the repo root: ORB_CHROME=<chrome> ORB_E2E_SECRET=<password> orb-dev run apps/almadar-orb-coder/lolo/coder/organisms/orb-coder-e2e.lolo, then read .orbital/orb-coder-e2e/report.txt."
+]
+;; @capabilities "Orb Coder end-to-end run on the local box: sign-in, one program, chat privacy between two people"
+
+uses ChromeA from "std/behaviors/std-chrome"
+uses E2e from "std/behaviors/std-browser-e2e"
+
+orbital CoderE2e = E2e.orbitals.BrowserE2eOrbital {
+  traits {
+    BrowserE2e {
+      config {
+        baseUrl: "http://coder.localhost:8088"
+        reportDir: ".orbital/orb-coder-e2e"
+        extraChecks: [{ name: "refused", expression: "(()=>{const r=/You don't have access to this page|Nimate dostopa do te strani/i.test(document.body.innerText);return JSON.stringify({ok:r,problems:r?[]:['the refusal page did not show on '+location.pathname]})})" }, { name: "notRefused", expression: "(()=>{const r=/You don't have access to this page|Nimate dostopa do te strani/i.test(document.body.innerText);return JSON.stringify({ok:!r,problems:!r?[]:['the refusal page showed on '+location.pathname]})})" },  { name: "avatars", expression: "(()=>{const a=[...document.querySelectorAll('img')].filter(i=>i.complete&&i.naturalWidth>0&&/pravatar|avatar/i.test((i.src||'')+' '+(i.alt||'')));return JSON.stringify({ok:a.length>0,problems:a.length?[]:['no person avatar photo loaded on '+location.pathname]})})()" }, { name: "searchWidth", expression: "(()=>{const all=[...document.querySelectorAll('input')];const i=all.find(e=>/search/i.test((e.placeholder||'')+' '+(e.getAttribute('aria-label')||'')));if(!i)return JSON.stringify({ok:false,problems:['no search field on '+location.pathname]});const w=i.getBoundingClientRect().width;return JSON.stringify({ok:w>=480,problems:w>=480?[]:['search field is only '+Math.round(w)+' px wide']})})()" }, { name: "hourDecimal", expression: "(()=>{const m=(document.body.innerText||'').match(/\\d+\\.\\d{4,}\\s*[hH]/g);return JSON.stringify({ok:!m,problems:m?m.slice(0,3).map(x=>'hour float noise: '+x):[]})})()" }, { name: "cardFits", expression: "(()=>{const out=[];for(const b of document.querySelectorAll('button')){const t=(b.textContent||'').trim();if(!/^(Luka Kranjc|Jure Mlakar|Ana Novak|Maja Horvat|Rok)$/.test(t))continue;const c=b.closest('[data-entity-row],article,li,[class*=\"card\"]');if(!c)continue;const br=b.getBoundingClientRect(),cr=c.getBoundingClientRect();if(br.right>cr.right+1)out.push(t+' hangs over its card by '+Math.round(br.right-cr.right)+' px');}return JSON.stringify({ok:out.length===0,problems:out.slice(0,5)})})()" }, { name: "noRawProjectId", expression: "(()=>{const m=(document.body.innerText||'').match(/\\bProject Id \\d+\\b/g)||[];return JSON.stringify({ok:m.length===0,problems:m.slice(0,5).map(x=>'raw project id shown: '+x)})})()" }, { name: "searchScope", expression: "(()=>{const i=[...document.querySelectorAll('input')].find(e=>/search/i.test((e.placeholder||'')+' '+(e.getAttribute('aria-label')||'')));if(!i)return JSON.stringify({ok:false,problems:['no search field on '+location.pathname]});const p=i.placeholder||'';return JSON.stringify({ok:/^Search in /.test(p),problems:/^Search in /.test(p)?[]:['search field is not scoped to this page: '+p]})})()" }, { name: "noRowCheckboxes", expression: "(()=>{const xs=[...document.querySelectorAll('input[type=checkbox]')].filter(e=>e.closest('table,[data-entity-row]'));return JSON.stringify({ok:xs.length===0,problems:xs.length?['My work shows '+xs.length+' row checkboxes']:[]})})()" }, { name: "chatScrollTarget", expression: "(()=>{const s=document.querySelector('[data-entity-row][data-selected=\"true\"]');return JSON.stringify({ok:!!s,problems:s?[]:['the newest chat message is not the scroll target']})})()" }, { name: "chatDmGroup", expression: "(()=>{const t=document.body.innerText||'';const group='Luka Kranjc, Maja Horvat, Jure Mlakar';const problems=[];if(!t.includes(group))problems.push('the new group chat is not named by its participants: '+group);if(!/Direct messages/.test(t))problems.push('the direct messages list is gone');return JSON.stringify({ok:problems.length===0,problems})})()" }, { name: "myDayNoWeek", expression: "(()=>{const t=document.body.innerText||'';const bad=(/\\bThis week\\b/i.test(t)?['This week']:[]);return JSON.stringify({ok:bad.length===0,problems:bad.map(x=>'week data still on My day: '+x)})})()" }, { name: "timerStayedOnTask", expression: "(()=>{const path=location.pathname;const body=document.body.innerText||'';const ok=path.startsWith('/tasks/')&&/New time entry/.test(body);return JSON.stringify({ok,problems:ok?[]:['stopping the timer left the task page or did not open the entry drawer: '+path]})})()" }, { name: "tabLabelsClear", expression: "(()=>{const p=[];document.querySelectorAll('[role=tablist]').forEach(l=>{const lr=l.getBoundingClientRect();const bw=parseFloat(getComputedStyle(l).borderBottomWidth)||0;if(bw<=0||lr.height<4)return;const line=lr.bottom-bw/2;l.querySelectorAll('[role=tab]').forEach(t=>{const r=document.createRange();r.selectNodeContents(t);const rr=r.getBoundingClientRect();if(rr.height>0&&rr.bottom>line-0.5)p.push('a tab label crosses the divider on '+location.pathname)});});return JSON.stringify({ok:p.length===0,problems:p.slice(0,5)})})()" }, { name: "tabPanel", expression: "(()=>{const p=[...document.querySelectorAll('[role=tabpanel]')].filter(e=>e.getBoundingClientRect().height>0);const ok=p.some(e=>(e.innerText||'').trim().length>0);return JSON.stringify({ok,problems:ok?[]:['no tab panel content on '+location.pathname]})})()" }, { name: "addTimeOpened", expression: "(()=>{const path=location.pathname;const ok=/^\\/time\\/log\\/[^/]+\\/[^/]+$/.test(path)&&/New time entry/i.test(document.body.innerText);return JSON.stringify({ok,problems:ok?[]:['Add time did not open the prefilled time entry for the task: '+path]})})()" }, { name: "askInChannelOpened", expression: "(()=>{const t=document.body.innerText||'';const ok=location.pathname==='/chat'&&/mlinar-bakery/.test(t);return JSON.stringify({ok,problems:ok?[]:['Ask in the channel did not open #mlinar-bakery: '+location.pathname]})})()" }, { name: "timerChipWidth", expression: "(()=>{const b=[...document.querySelectorAll('button[aria-label]')].find(e=>/^Timer running(:|$)/.test(e.getAttribute('aria-label')||''));if(!b)return JSON.stringify({ok:false,problems:['no running timer chip after Start timer on '+location.pathname]});const w=b.getBoundingClientRect().width;const ok=Math.abs(w-112)<=2;return JSON.stringify({ok,problems:ok?[]:['the timer chip is '+Math.round(w)+' px wide, not the fixed 112 px: '+w]})})()" }, { name: "timerChipCleared", expression: "(()=>{const b=[...document.querySelectorAll('button[aria-label]')].find(e=>/^Timer (running|paused)(:|$)/.test(e.getAttribute('aria-label')||'')&&e.getBoundingClientRect().height>0);return JSON.stringify({ok:!b,problems:b?['the header timer chip still shows a running timer after Stop on '+location.pathname]:[]})})()" }, { name: "timerEntryPrefilled", expression: "(()=>{const d=[...document.querySelectorAll('[role=dialog]')].find(e=>e.getBoundingClientRect().height>0);const t=(d&&d.innerText)||'';const ok=/New time entry/.test(t)&&/Mlinar Bakery/.test(t)&&/December posts/.test(t);return JSON.stringify({ok,problems:ok?[]:['the stopped timer entry was not prefilled from the task (client, project, task) on '+location.pathname]})})()" }, { name: "chatTimerChip", expression: "(()=>{const b=[...document.querySelectorAll('button[aria-label]')].find(e=>/^(Timer|Start timer|Timer running|Timer paused)(:|$)/.test(e.getAttribute('aria-label')||'')&&e.getBoundingClientRect().height>0&&e.getBoundingClientRect().top<160);return JSON.stringify({ok:!!b,problems:b?[]:['the chat header has no timer chip on '+location.pathname]})})()" }, { name: "recurrenceFieldsOff", expression: "(()=>{const d=[...document.querySelectorAll('[role=dialog]')].find(e=>e.getBoundingClientRect().height>0);const lines=((d&&d.innerText)||'').split('\\n').map(s=>s.trim());const bad=['Every','On'].filter(x=>lines.includes(x));return JSON.stringify({ok:bad.length===0,problems:bad.map(x=>'recurrence field still shows while the task does not repeat: '+x)})})()" }, { name: "recurrenceFieldsOn", expression: "(()=>{const d=[...document.querySelectorAll('[role=dialog]')].find(e=>e.getBoundingClientRect().height>0);const lines=((d&&d.innerText)||'').split('\\n').map(s=>s.trim());const missing=['Every','On'].filter(x=>!lines.includes(x));return JSON.stringify({ok:missing.length===0,problems:missing.map(x=>'recurrence field missing for a weekly repeat: '+x)})})()" }, { name: "handoffAssignee", expression: "(()=>{const t=(document.body.innerText||'').replace(/\\s+/g,' ');const leaves=[...document.querySelectorAll('*')].filter(e=>e.children.length===0&&(e.textContent||'').trim()==='Assignee');const byLeaf=leaves.some(e=>{let p=e.parentElement;for(let i=0;i<4&&p;i++){const x=p.innerText||'';if(x.includes('Rok')&&x.length<400)return true;p=p.parentElement}return false});const ok=/Assignee\\s*[^A-Za-z]{0,12}Rok\\b/.test(t)||byLeaf;return JSON.stringify({ok,problems:ok?[]:['the Assignee field does not show Rok after the hand-off on '+location.pathname]})})()" }, { name: "timerOpenTask", expression: "(()=>{const q=decodeURIComponent(location.search||'');const ds=[...document.querySelectorAll('[role=dialog]')].filter(e=>e.getBoundingClientRect().height>0);const ok=location.pathname.startsWith('/tasks/')&&q.includes('open=task:ProjectTask Id 5')&&ds.some(d=>/December posts/.test(d.innerText||''));return JSON.stringify({ok,problems:ok?[]:['Open task did not open the running timer task in the side panel: '+location.pathname+q]})})()" }, { name: "timerSavedOnTask", expression: "(()=>{const path=location.pathname;const d=[...document.querySelectorAll('[role=dialog]')].find(e=>e.getBoundingClientRect().height>0&&/New time entry/.test(e.innerText||''));const ok=path.startsWith('/tasks/')&&!d;return JSON.stringify({ok,problems:ok?[]:['after saving the timer entry the page left the task or the entry form is still open: '+path]})})()" }, { name: "timerEntryPrefilledBanner", expression: "(()=>{const d=[...document.querySelectorAll('[role=dialog]')].find(e=>e.getBoundingClientRect().height>0);const t=(d&&d.innerText)||'';const ok=/New time entry/.test(t)&&/Aria Hotels/.test(t)&&/Banner set/.test(t);return JSON.stringify({ok,problems:ok?[]:['the stopped timer entry was not prefilled from the second task (client, task) on '+location.pathname]})})()" }]
+        controlSelector: "[role=dialog] a[href], [role=dialog] button, [role=dialog] [role=button], [role=dialog] [role=combobox], [role=dialog] [role=tab], [role=dialog] [role=checkbox], [role=dialog] [role=switch], [role=listbox] [role=option], [role=menu] [role=menuitem], main a[href], main button, main [role=button], main [role=tab], main [role=menuitem], main [role=checkbox], main [role=switch], nav a[href], nav button, aside a[href], aside button, header button, header a[href], body:not(:has(main)) a[href], body:not(:has(main)) button, body:not(:has(main)) [role=button], body:not(:has(main)) [role=tab]"
+        scenarios: [
+          { name: "maja-sign-in", steps: [
+            { do: "clear" },
+            { do: "viewport", width: 1440, height: 900, mobile: false },
+            { do: "navigate", url: "/login" },
+            { do: "see", text: "Or sign in with email" },
+            { do: "focus", selector: "input[placeholder=\"Email address\"]" },
+            { do: "type", text: "maja@mightykrulz.si" },
+            { do: "focus", selector: "input[placeholder=\"Password\"]" },
+            { do: "type", secret: true },
+            { do: "click", text: "Sign In" },
+            { do: "notSee", text: "Or sign in with email" },
+            { do: "wait", ms: 4000 },
+            { do: "check", name: "errors" },
+            { do: "shot", name: "maja-home" }
+          ] },
+          { name: "maja-asks", steps: [
+            { do: "focus", selector: "textarea" },
+            { do: "type", text: "Make a small kitchen timer named Zebra Kettle" },
+            { do: "click", selector: "button[aria-label=\"Send message\"]" },
+            { do: "wait", ms: 3000 },
+            { do: "check", name: "errors" },
+            { do: "shot", name: "maja-sent" },
+            { do: "wait", ms: 45000 },
+            { do: "wait", ms: 45000 },
+            { do: "shot", name: "maja-answer" },
+            { do: "check", name: "errors" }
+          ] },
+          { name: "maja-reload", steps: [
+            { do: "navigate", url: "/" },
+            { do: "wait", ms: 5000 },
+            { do: "shot", name: "maja-reloaded-home" },
+            { do: "see", text: "Zebra Kettle" },
+            { do: "shot", name: "maja-after-reload" }
+          ] },
+          { name: "maja-preview", steps: [
+            { do: "wait", ms: 4000 },
+            { do: "click", selector: "button[aria-label=\"Preview\"], button[title=\"Preview\"]" },
+            { do: "wait", ms: 15000 },
+            { do: "shot", name: "maja-preview" },
+            { do: "notSee", text: "No program yet" },
+            { do: "notSee", text: "The program could not be opened" },
+            { do: "check", name: "errors" }
+          ] },
+          { name: "rok-sign-in", steps: [
+            { do: "clear" },
+            { do: "viewport", width: 1440, height: 900, mobile: false },
+            { do: "navigate", url: "/login" },
+            { do: "see", text: "Or sign in with email" },
+            { do: "focus", selector: "input[placeholder=\"Email address\"]" },
+            { do: "type", text: "rok@mightykrulz.si" },
+            { do: "focus", selector: "input[placeholder=\"Password\"]" },
+            { do: "type", secret: true },
+            { do: "click", text: "Sign In" },
+            { do: "notSee", text: "Or sign in with email" },
+            { do: "wait", ms: 4000 },
+            { do: "check", name: "errors" },
+            { do: "shot", name: "rok-home" }
+          ] },
+          { name: "rok-sees-only-his-own", steps: [
+            { do: "navigate", url: "/" },
+            { do: "wait", ms: 5000 },
+            { do: "notSee", text: "Zebra Kettle" },
+            { do: "check", name: "errors" },
+            { do: "shot", name: "rok-home-again" }
+          ] }
+        ]
+      }
+    }
+  }
+  listens {
+    CoderChrome.Chrome.CHROME_READY -> BrowserE2e.CHROME_READY
+    CoderChrome.Chrome.CHROME_FAILED -> BrowserE2e.CHROME_FAILED
+    CoderChrome.Chrome.CHROME_STOPPED -> BrowserE2e.CHROME_STOPPED
+    CoderChrome.ChromeCalls.PAGE_PRELOADED -> BrowserE2e.PAGE_PRELOADED
+    CoderChrome.ChromeCalls.PAGE_LOADED -> BrowserE2e.PAGE_LOADED
+    CoderChrome.ChromeCalls.PAGE_MEASURED -> BrowserE2e.PAGE_MEASURED
+    CoderChrome.ChromeCalls.PAGE_CLICKED -> BrowserE2e.PAGE_CLICKED
+    CoderChrome.ChromeCalls.PAGE_TYPED -> BrowserE2e.PAGE_TYPED
+    CoderChrome.ChromeCalls.PAGE_STORAGE_CLEARED -> BrowserE2e.PAGE_STORAGE_CLEARED
+    CoderChrome.ChromeCalls.PAGE_KEY_SENT -> BrowserE2e.PAGE_KEY_SENT
+    CoderChrome.ChromeCalls.PAGE_TEXT_READ -> BrowserE2e.PAGE_TEXT_READ
+    CoderChrome.ChromeCalls.PAGE_VIEWPORT_SET -> BrowserE2e.PAGE_VIEWPORT_SET
+    CoderChrome.ChromeCalls.PAGE_SCREENSHOT_TAKEN -> BrowserE2e.PAGE_SCREENSHOT_TAKEN
+    CoderChrome.ChromeCalls.PAGE_FAILED -> BrowserE2e.PAGE_FAILED
+  }
+}
+
+orbital CoderChrome = ChromeA.orbitals.ChromeOrbital {
+  traits {
+    ChromeDaemon {
+      config { readyPort: 9377 }
+    }
+    CdpHttp {
+      config { port: 9377 }
+    }
+    CdpWs {
+      config { port: 9377 }
+    }
+    Cdp {
+      config { timeoutMs: 120000 }
+    }
+    Chrome {
+      config {
+        port: 9377
+        waitFor: "networkAlmostIdle"
+        profileDir: { anchor: "cwd" path: ".orbital/orb-coder-e2e/profile" }
+        downloadDir: { anchor: "cwd" path: ".orbital/orb-coder-e2e/downloads" }
+        preferencesDir: { anchor: "cwd" path: ".orbital/orb-coder-e2e/profile/Default" }
+        preferencesFile: { anchor: "cwd" path: ".orbital/orb-coder-e2e/profile/Default/Preferences" }
+      }
+    }
+  }
+  listens {
+    CoderE2e.BrowserE2e.CHROME_START -> Chrome.CHROME_START
+    CoderE2e.BrowserE2e.CHROME_STOP -> Chrome.CHROME_STOP
+    CoderE2e.BrowserE2e.PAGE_PRELOAD_SOURCE -> Chrome.PAGE_PRELOAD_SOURCE
+    CoderE2e.BrowserE2e.PAGE_NAVIGATE -> Chrome.PAGE_NAVIGATE
+    CoderE2e.BrowserE2e.PAGE_MEASURE -> Chrome.PAGE_MEASURE
+    CoderE2e.BrowserE2e.PAGE_CLICK -> Chrome.PAGE_CLICK
+    CoderE2e.BrowserE2e.PAGE_TYPE -> Chrome.PAGE_TYPE
+    CoderE2e.BrowserE2e.PAGE_CLEAR_STORAGE -> Chrome.PAGE_CLEAR_STORAGE
+    CoderE2e.BrowserE2e.PAGE_KEY -> Chrome.PAGE_KEY
+    CoderE2e.BrowserE2e.PAGE_TEXT -> Chrome.PAGE_TEXT
+    CoderE2e.BrowserE2e.PAGE_VIEWPORT -> Chrome.PAGE_VIEWPORT
+    CoderE2e.BrowserE2e.PAGE_SCREENSHOT -> Chrome.PAGE_SCREENSHOT
+  }
+}
