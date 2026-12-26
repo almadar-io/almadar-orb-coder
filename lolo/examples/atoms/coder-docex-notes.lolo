@@ -9,9 +9,10 @@ orbital NotesOrbital {
     id : string!
     title : string!
     body : string = ""
+    createdAt : datetime = @now
     instances [
-      { id: "N-1", title: "Read about the closed circuit", body: "Event, guard, transition, effects, UI." },
-      { id: "N-2", title: "Run orb validate", body: "Zero errors and zero warnings is the bar." }
+      { id: "N-1", title: "Read about the closed circuit", body: "Event, guard, transition, effects, UI.", createdAt: "2026-12-01T09:00:01Z" },
+      { id: "N-2", title: "Run orb validate", body: "Zero errors and zero warnings is the bar.", createdAt: "2026-12-01T09:00:02Z" }
     ]
   }
 
@@ -20,7 +21,7 @@ orbital NotesOrbital {
 
     state loading {
       INIT -> loading
-        (fetch Note { limit: 100, emit: { success: NotesLoaded, failure: NotesFailed } })
+        (fetch Note { limit: 100, orderBy: "createdAt",emit: { success: NotesLoaded, failure: NotesFailed } })
         (render-ui main { type: skeleton, variant: list, rows: 2 })
       NotesLoaded -> ready
         (emit MOVED { event: "NotesLoaded" })
@@ -36,7 +37,7 @@ orbital NotesOrbital {
         (notify info (str/concat ?row.title ": " ?row.body))
       RELOAD -> loading
         (emit MOVED { event: "RELOAD" })
-        (fetch Note { limit: 100, emit: { success: NotesLoaded, failure: NotesFailed } })
+        (fetch Note { limit: 100, orderBy: "createdAt",emit: { success: NotesLoaded, failure: NotesFailed } })
     }
 
     emits {

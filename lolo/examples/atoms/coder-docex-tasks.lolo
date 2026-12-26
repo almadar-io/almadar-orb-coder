@@ -9,10 +9,11 @@ orbital TasksOrbital {
     id : string!
     title : string!
     done : boolean = false
+    createdAt : datetime = @now
     instances [
-      { id: "T-1", title: "Sketch the states", done: true },
-      { id: "T-2", title: "Write the transitions", done: false },
-      { id: "T-3", title: "Run orb validate", done: false }
+      { id: "T-1", title: "Sketch the states", done: true, createdAt: "2026-12-01T09:00:01Z" },
+      { id: "T-2", title: "Write the transitions", done: false, createdAt: "2026-12-01T09:00:02Z" },
+      { id: "T-3", title: "Run orb validate", done: false, createdAt: "2026-12-01T09:00:03Z" }
     ]
   }
 
@@ -21,7 +22,7 @@ orbital TasksOrbital {
 
     state loading {
       INIT -> loading
-        (fetch Task { limit: 100, emit: { success: TasksLoaded, failure: TasksFailed } })
+        (fetch Task { limit: 100, orderBy: "createdAt",emit: { success: TasksLoaded, failure: TasksFailed } })
         (render-ui main { type: skeleton, variant: list, rows: 3 })
       TasksLoaded -> ready
         (emit MOVED { event: "TasksLoaded" })
@@ -35,14 +36,14 @@ orbital TasksOrbital {
       COMPLETE -> loading
         (emit MOVED { event: "COMPLETE" })
         (persist update Task (object/merge ?row { done: true }) { emit: { failure: TasksFailed } })
-        (fetch Task { limit: 100, emit: { success: TasksLoaded, failure: TasksFailed } })
+        (fetch Task { limit: 100, orderBy: "createdAt",emit: { success: TasksLoaded, failure: TasksFailed } })
       DELETE -> loading
         (emit MOVED { event: "DELETE" })
         (persist delete Task ?id { emit: { failure: TasksFailed } })
-        (fetch Task { limit: 100, emit: { success: TasksLoaded, failure: TasksFailed } })
+        (fetch Task { limit: 100, orderBy: "createdAt",emit: { success: TasksLoaded, failure: TasksFailed } })
       RELOAD -> loading
         (emit MOVED { event: "RELOAD" })
-        (fetch Task { limit: 100, emit: { success: TasksLoaded, failure: TasksFailed } })
+        (fetch Task { limit: 100, orderBy: "createdAt",emit: { success: TasksLoaded, failure: TasksFailed } })
     }
 
     emits {
