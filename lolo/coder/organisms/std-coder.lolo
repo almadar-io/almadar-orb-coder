@@ -18,7 +18,6 @@ app std-coder [
 ]
 ;; @capabilities "coding agent web app, describe an app and get a validated .lolo program, repair a program, local model, self-hosted"
 
-uses Identity from "std/behaviors/std-identity"
 uses Shell from "std/behaviors/std-app-layout"
 uses Coding from "coder/coder-coding-agent"
 uses Routing from "coder/coder-coding-router"
@@ -26,7 +25,7 @@ uses Server from "std/behaviors/std-http-server"
 uses Postgres from "std/behaviors/std-row-store-postgres"
 
 type RouteCatalogRow = { behavior : string!, level : string!, description : string, capabilities : [string] }
-type RouteKnob = { name : string!, type : string!, label : string, description : string, defaultText : string }
+type RouteKnob = { name : string!, type : string!, label : string, description : string, defaultText : string, values : [string] }
 type RouteTraitKnobs = { trait : string!, knobs : [RouteKnob]! }
 type RouteNetGrant = { target : string!, kinds : [string]! }
 type RouteHeader = { theme : string?, locales : [string]!, inbound : [string]!, egress : [string]!, net : [RouteNetGrant]! }
@@ -84,8 +83,20 @@ orbital Chat = Routing.orbitals.CodingChatOrbital {
   }
 }
 
-orbital People = Identity.orbitals.IdentityOrbital {
-  pages { "/account": "/account" -> AccountShell }
+orbital People {
+  uses Identity from "std/behaviors/std-identity"
+  uses Personas from "std/behaviors/std-dev-personas"
+
+  entity Person [persistent: people, identity] {
+    @create (= @user.program true)
+    @update none "The identity row: the sign-in persist writes it before the viewer has a role, so no updater check can hold."
+    @delete none "The identity row: the sign-in persist writes it before the viewer has a role, so no deleter check can hold."
+    @read (or (= @user.program true) (!= @user.role "anonymous"))
+    id : string!
+    name : string! @mock "Maya Chen, Diego Alvarez"
+    email : email
+    role : string = "member"
+  }
 
   trait AccountShell = Shell.traits.AppLayout {
     config {
@@ -97,6 +108,42 @@ orbital People = Identity.orbitals.IdentityOrbital {
       contentTrait: @trait.MyAccount
     }
   }
+
+  trait MyAccountModel = Identity.traits.MyAccountModel -> Person {
+    listens {
+      MyAccount.REFETCH_QUERY_PRESSED -> REFETCH_QUERY
+      MyAccount.REFETCH_FILTER_PRESSED -> REFETCH_FILTER
+      MyAccount.REFETCH_PAGE_PRESSED -> REFETCH_PAGE
+      MyAccount.BROWSE_RESHOW_PRESSED -> BROWSE_RESHOW
+    }
+  }
+  trait MyAccount = Identity.traits.MyAccount -> Person {
+    listens {
+      MyAccountModel.BROWSE_SCENE -> BROWSE_SCENE
+    }
+  }
+
+  trait DevPersonas = Identity.traits.DevPersonas -> Person { }
+  trait PersonaHttpFrame = Personas.traits.PersonaHttpFrame { }
+  trait PersonaHttp = Personas.traits.PersonaHttp {
+    listens {
+      DevPersonas.DP_POST -> HTTP_SEND
+      PersonaHttpFrame.FRAME_EVENT -> HC_FRAME_EVENT
+      PersonaHttpFrame.FRAME_DRAINED -> HC_DRAINED
+      PersonaHttpFrame.FRAME_FAILED -> HC_FRAME_FAILED
+    }
+  }
+  ;; the server's binder is the one that signs in; this one only passes its answer to the personas
+  trait PersonaBinding = Personas.traits.PersonaBinding -> Person {
+    listens {
+      Api.ServerBinding.IDENTITY_BOUND -> BINDER_BOUND
+      Api.ServerBinding.IDENTITY_REFUSED -> BINDER_REFUSED
+      Api.ServerBinding.IDENTITY_ANONYMOUS -> BINDER_ANONYMOUS
+    }
+  }
+
+  page "/account" as AccountPage -> AccountShell, MyAccountModel, MyAccount [access: authenticated]
+  page boot as PeoplePersonasStart -> DevPersonas, PersonaBinding, PersonaHttp, PersonaHttpFrame
 }
 
 orbital Api = Server.orbitals.HttpServerOrbital {
@@ -108,10 +155,13 @@ orbital Api = Server.orbitals.HttpServerOrbital {
     keysMethod: "POST"
     host: "0.0.0.0"
     portFromEnv: true
-    identityEntity: PeoplePerson
+    identityEntity: Person
     createIdentity: true
     createRole: "member"
     trustedProxyHops: 0
+  }
+  listens {
+    People.DevPersonas.PERSONA_BEARER -> ServerBinding.BEARER_PRESENT per (str/concat "bind-" @payload.requestId)
   }
 }
 
@@ -293,9 +343,16 @@ orbital Route = Routing.orbitals.CodingRouterOrbital {
           error : string!
         }
         EXAMPLE_READ {
-          result : SExpr!
+          value : SExpr!
         }
           @description "behavior/source: the chosen example's path and source."
+        EXTRA_READ {
+          value : SExpr!
+        }
+          @description "behavior/source: the extra example's path and source, beside a reused organism."
+        EXTRA_UNREAD {
+          error : string!
+        }
         EXAMPLE_UNREAD {
           error : string!
         }

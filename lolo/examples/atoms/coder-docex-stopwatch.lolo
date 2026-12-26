@@ -58,5 +58,5 @@ orbital StopwatchOrbital {
     }
   }
 
-  page "/stopwatch" -> Timing
+  page "/stopwatch" -> Timing [access: public]
 }

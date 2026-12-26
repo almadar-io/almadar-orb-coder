@@ -110,5 +110,5 @@ orbital ExpenseOrbital {
     }
   }
 
-  page "/expenses" -> Approval
+  page "/expenses" -> Approval [access: public]
 }

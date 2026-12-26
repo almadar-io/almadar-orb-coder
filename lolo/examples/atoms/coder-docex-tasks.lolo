@@ -3,9 +3,12 @@ app coder-docex-tasks [
   description: "std-orb-docex-tasks — a task manager: stored tasks, a form that adds one, row actions that complete or delete, and a list that reloads after every write."
 ]
 orbital TasksOrbital {
+  uses SeedRows from "std/behaviors/std-seed-instances"
   entity Task [persistent: docex_tasks, browser] {
-    @create none "A program that holds these rows signs no one in, so any visitor may create them."
-    @read none "This program declares no identity entity, so it has no signed-in viewer to scope reads to: every visitor may read these rows."
+    @create (or (= @user.program true) (= @user.roster false) (!= @user.role "anonymous"))
+    @update (or (= @user.program true) (= @user.roster false) (!= @user.role "anonymous"))
+    @delete (or (= @user.program true) (= @user.roster false) (!= @user.role "anonymous"))
+    @read (or (= @user.roster false) (!= @user.role "anonymous"))
     id : string!
     title : string!
     done : boolean = false
@@ -33,6 +36,9 @@ orbital TasksOrbital {
     }
 
     state ready {
+      INIT -> loading
+        (fetch Task { limit: 100, orderBy: "createdAt",emit: { success: TasksLoaded, failure: TasksFailed } })
+        (render-ui main { type: skeleton, variant: list, rows: 2 })
       COMPLETE -> loading
         (emit MOVED { event: "COMPLETE" })
         (persist update Task (object/merge ?row { done: true }) { emit: { failure: TasksFailed } })
@@ -105,6 +111,8 @@ orbital TasksOrbital {
     }
   }
 
+  trait TaskSeed = SeedRows.traits.SeedInstances { }
+
   trait TasksStage -> Task [client] {
     initial: idle
 
@@ -114,5 +122,5 @@ orbital TasksOrbital {
     }
   }
 
-  page "/tasks" -> TasksStage
+  page "/tasks" -> TaskSeed, TasksStage, TaskList, TaskForm [access: public]
 }

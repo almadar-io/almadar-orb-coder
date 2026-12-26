@@ -1,0 +1,298 @@
+{
+  "atom": "lolo/coder/organisms/std-coder.lolo",
+  "trait": "ChatCodingChatKeeper",
+  "store": "memory",
+  "note": "A chat belongs to the person who started it: the chat's own rules refuse everyone else, whatever a client sends.",
+  "cases": [
+    {
+      "id": "a-forged-load-of-another-persons-chat-is-refused",
+      "steps": [
+        {
+          "trait": "ChatCodingChatKeeper",
+          "from": "ready",
+          "event": "NEW_CHAT",
+          "identity": {
+            "id": "u1",
+            "name": "u1",
+            "email": "u1@x.io",
+            "role": "member"
+          },
+          "session": "s1",
+          "payload": {},
+          "expect": {
+            "fired": true,
+            "state": "ready",
+            "emits": [
+              {
+                "event": "NewChatStarted",
+                "payload": {
+                  "ownerId": "u1"
+                }
+              }
+            ]
+          },
+          "keep": "chat",
+          "keepField": "id"
+        },
+        {
+          "trait": "ChatCodingChatKeeper",
+          "from": "ready",
+          "event": "SELECT_CHAT",
+          "identity": {
+            "id": "u1",
+            "name": "u1",
+            "email": "u1@x.io",
+            "role": "member"
+          },
+          "session": "s1",
+          "payload": {
+            "chatId": "$chat"
+          },
+          "expect": {
+            "fired": true,
+            "state": "ready",
+            "emits": [
+              {
+                "event": "ChatsForSelect",
+                "payload": {
+                  "totalCount": 1
+                }
+              },
+              {
+                "event": "ChatSelected",
+                "payload": {
+                  "ownerId": "u1"
+                }
+              }
+            ],
+            "neverEmits": [
+              "AgentChatsLoadFailed"
+            ]
+          },
+          "keep": "row",
+          "keepField": "data"
+        },
+        {
+          "trait": "ChatCodingChatKeeper",
+          "from": "ready",
+          "event": "ChatsForSelect",
+          "identity": {
+            "id": "u2",
+            "name": "u2",
+            "email": "u2@x.io",
+            "role": "member"
+          },
+          "session": "s2",
+          "payload": {
+            "data": "$row",
+            "totalCount": 1
+          },
+          "expect": {
+            "fired": true,
+            "state": "ready",
+            "emits": [
+              {
+                "event": "AgentChatsLoadFailed",
+                "payload": {
+                  "code": "denied"
+                }
+              }
+            ],
+            "neverEmits": [
+              "ChatSelected",
+              "ASSISTANT_CHAT_OPENED"
+            ]
+          }
+        }
+      ],
+      "now": 1798275600000,
+      "defaults": [
+        "ChatCodingThread",
+        "ChatCodingConversationModel",
+        "ChatCodingPreview",
+        "ChatCodingConversation",
+        "ChatCodingChat"
+      ]
+    },
+    {
+      "id": "control-the-owners-own-load-changes-their-chat",
+      "steps": [
+        {
+          "trait": "ChatCodingChatKeeper",
+          "from": "ready",
+          "event": "NEW_CHAT",
+          "identity": {
+            "id": "u1",
+            "name": "u1",
+            "email": "u1@x.io",
+            "role": "member"
+          },
+          "session": "s1",
+          "payload": {},
+          "expect": {
+            "fired": true,
+            "state": "ready",
+            "emits": [
+              {
+                "event": "NewChatStarted",
+                "payload": {
+                  "ownerId": "u1"
+                }
+              }
+            ]
+          },
+          "keep": "chat",
+          "keepField": "id"
+        },
+        {
+          "trait": "ChatCodingChatKeeper",
+          "from": "ready",
+          "event": "SELECT_CHAT",
+          "identity": {
+            "id": "u1",
+            "name": "u1",
+            "email": "u1@x.io",
+            "role": "member"
+          },
+          "session": "s1",
+          "payload": {
+            "chatId": "$chat"
+          },
+          "expect": {
+            "fired": true,
+            "state": "ready",
+            "emits": [
+              {
+                "event": "ChatsForSelect",
+                "payload": {
+                  "totalCount": 1
+                }
+              },
+              {
+                "event": "ChatSelected",
+                "payload": {
+                  "ownerId": "u1"
+                }
+              }
+            ],
+            "neverEmits": [
+              "AgentChatsLoadFailed"
+            ]
+          },
+          "keep": "row",
+          "keepField": "data"
+        },
+        {
+          "trait": "ChatCodingChatKeeper",
+          "from": "ready",
+          "event": "ChatsForSelect",
+          "identity": {
+            "id": "u1",
+            "name": "u1",
+            "email": "u1@x.io",
+            "role": "member"
+          },
+          "session": "s1",
+          "payload": {
+            "data": "$row",
+            "totalCount": 1
+          },
+          "expect": {
+            "fired": true,
+            "state": "ready",
+            "emits": [
+              {
+                "event": "ChatSelected",
+                "payload": {
+                  "ownerId": "u1"
+                }
+              }
+            ],
+            "neverEmits": [
+              "AgentChatsLoadFailed"
+            ]
+          }
+        }
+      ],
+      "now": 1798275600000,
+      "defaults": [
+        "ChatCodingThread",
+        "ChatCodingConversationModel",
+        "ChatCodingPreview",
+        "ChatCodingConversation",
+        "ChatCodingChat"
+      ]
+    },
+    {
+      "id": "another-person-asking-for-the-chat-by-id-gets-nothing",
+      "steps": [
+        {
+          "trait": "ChatCodingChatKeeper",
+          "from": "ready",
+          "event": "NEW_CHAT",
+          "identity": {
+            "id": "u1",
+            "name": "u1",
+            "email": "u1@x.io",
+            "role": "member"
+          },
+          "session": "s1",
+          "payload": {},
+          "expect": {
+            "fired": true,
+            "state": "ready",
+            "emits": [
+              {
+                "event": "NewChatStarted",
+                "payload": {
+                  "ownerId": "u1"
+                }
+              }
+            ]
+          },
+          "keep": "chat",
+          "keepField": "id"
+        },
+        {
+          "trait": "ChatCodingChatKeeper",
+          "from": "ready",
+          "event": "SELECT_CHAT",
+          "identity": {
+            "id": "u2",
+            "name": "u2",
+            "email": "u2@x.io",
+            "role": "member"
+          },
+          "session": "s2",
+          "payload": {
+            "chatId": "$chat"
+          },
+          "expect": {
+            "fired": true,
+            "state": "ready",
+            "emits": [
+              {
+                "event": "ChatsForSelect",
+                "payload": {
+                  "totalCount": 0
+                }
+              }
+            ],
+            "neverEmits": [
+              "ChatSelected",
+              "ASSISTANT_CHAT_OPENED"
+            ]
+          }
+        }
+      ],
+      "now": 1798275600000,
+      "defaults": [
+        "ChatCodingThread",
+        "ChatCodingConversationModel",
+        "ChatCodingPreview",
+        "ChatCodingConversation",
+        "ChatCodingChat"
+      ]
+    }
+  ]
+}

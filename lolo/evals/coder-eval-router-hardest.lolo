@@ -3,9 +3,9 @@ app coder-eval-router-hardest [
   inbound: ["cli-agent"],
   description: "eval-router-hardest — router evals, hardest tier: a create with a listen across two orbitals, a fix with three errors of three kinds, and a create that must pick the right std behavior from a description. Run it from the eval work folder, a directory outside the repository holding `node_modules` (links to @almadar/core, @almadar/std and @almadar-io/behaviors), with AGENT_EVALS_CASES naming this folder's `cases` directory: `cd ~/.almadar/agent-evals && AGENT_EVALS_CASES=<behaviors/lolo>/studio/evals/cases orb run <behaviors/lolo>/studio/evals/eval-router-hardest.lolo`. Each case's file is written under agent-evals/<case id>/, every case prints its scorecard line, and the run ends with how many cases passed.",
   exec: [env ORB_BIN, "orb", "git", "pnpm"],
-  env: ["PATH", "HOME", "ORB_BIN", "ALMADAR_VECTORS_DIR", "EMBEDDING_PROVIDER", "EMBEDDING_API_KEY", "OPENAI_API_KEY", "OPEN_ROUTER_API_KEY", "EMBEDDING_MODEL", "LMSTUDIO_EMBEDDING_MODEL", "LMSTUDIO_HOST", "AGENT_EVALS_CASES"],
+  env: ["PATH", "HOME", "ALMADAR_VECTORS_DIR", "EMBEDDING_PROVIDER", "EMBEDDING_API_KEY", "OPENAI_API_KEY", "OPEN_ROUTER_API_KEY", "EMBEDDING_MODEL", "LMSTUDIO_EMBEDDING_MODEL", "LMSTUDIO_HOST"],
   stdio: [out, err],
-  fs: { cwd: "**": [read, write, create, remove, meta], "~/.orb/node_modules/**": [read], "~/.almadar/sidecars/**": [read], "~/.almadar/vectors/**": [read, write, remove, create], env ALMADAR_VECTORS_DIR: "**": [read, write, remove, create], env AGENT_EVALS_CASES: "**": [read] },
+  fs: { cwd: "**": [read, write, create, remove], "~/.orb/node_modules/**": [read], "~/.almadar/sidecars/**": [read], "~/.almadar/vectors/**": [read, write, remove, create], env ALMADAR_VECTORS_DIR: "**": [read, write, remove, create], env AGENT_EVALS_CASES: "**": [read] },
   net: { "127.0.0.1:1234": [tcp], "api.anthropic.com:443": [tcp], "api.deepseek.com:443": [tcp], "api.moonshot.ai:443": [tcp], "api.openai.com:443": [tcp], "openrouter.ai:443": [tcp] }
 ]
 ;; @exposure internal

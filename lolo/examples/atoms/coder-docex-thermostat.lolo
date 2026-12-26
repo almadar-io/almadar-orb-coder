@@ -75,5 +75,5 @@ orbital ThermostatOrbital {
     }
   }
 
-  page "/thermostat" -> ThermostatView
+  page "/thermostat" -> ThermostatView, Dial, Status [access: public]
 }

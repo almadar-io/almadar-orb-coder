@@ -71,5 +71,5 @@ orbital DashboardOrbital {
     }
   }
 
-  page "/dashboard" -> Dashboard
+  page "/dashboard" -> Dashboard [access: public]
 }

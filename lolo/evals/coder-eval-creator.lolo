@@ -5,7 +5,7 @@ app coder-eval-creator [
   exec: [env ORB_BIN, "orb", "git", "pnpm"],
   env: ["PATH", "HOME", "ORB_BIN", "ALMADAR_VECTORS_DIR", "EMBEDDING_PROVIDER", "EMBEDDING_API_KEY", "OPENAI_API_KEY", "OPEN_ROUTER_API_KEY", "EMBEDDING_MODEL", "LMSTUDIO_EMBEDDING_MODEL", "LMSTUDIO_HOST", "AGENT_EVALS_CASES"],
   stdio: [out, err],
-  fs: { cwd: "**": [read, write, create, remove, meta], "~/.orb/node_modules/**": [read], "~/.almadar/sidecars/**": [read], "~/.almadar/vectors/**": [read, write, remove, create], env ALMADAR_VECTORS_DIR: "**": [read, write, remove, create], env AGENT_EVALS_CASES: "**": [read] },
+  fs: { cwd: "**": [read, write, create, remove], "~/.orb/node_modules/**": [read], "~/.almadar/sidecars/**": [read], "~/.almadar/vectors/**": [read, write, remove, create], env ALMADAR_VECTORS_DIR: "**": [read, write, remove, create], env AGENT_EVALS_CASES: "**": [read] },
   net: { "127.0.0.1:1234": [tcp], "api.anthropic.com:443": [tcp], "api.deepseek.com:443": [tcp], "api.moonshot.ai:443": [tcp], "api.openai.com:443": [tcp], "openrouter.ai:443": [tcp] }
 ]
 ;; @exposure internal

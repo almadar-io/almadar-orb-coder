@@ -282,12 +282,12 @@ orbital CodingRouterOrbital {
       EXTRA_UNREAD -> idle
         (emit FINISH { status: 500, code: "example-unread", body: (str/concat "the example program " @entity.extra " could not be read: " ?error) })
       EXTRA_READ -> delegating
-        (let ((src : RouteSource (default (as ?result RouteSource) { path: "", source: "" })))
+        (let ((src : RouteSource (default (as ?value RouteSource) { path: "", source: "" })))
           (do
             (emit HANDOFF_REQUESTED { prompt: (str/concat @entity.brief @entity.reuseText @entity.settingsText "\n\n--- An example program for what the ready-made programs lack (" @entity.extra "; write that part as an orbital of its own beside the reused ones, adapt it, do not copy what the request does not ask for) ---\n" @src.source (if (= @entity.failure "") "" (str/concat "\n\n--- The earlier hand-off failed " @entity.failure)) "\n\n--- The request as it was given ---\n" @entity.prompt), file: @entity.file, provider: @entity.provider, model: @entity.model, scope: [@entity.file], maxRepairs: @entity.maxRepairs, create: true })
             (emit HANDOFF_LOG { mode: @entity.mode, brief: (str/concat @entity.brief " [reuse " (str/join @entity.organisms ", ") " + example " @entity.extra "]" @entity.settingsText) })))
       EXAMPLE_READ -> delegating
-        (let ((src : RouteSource (default (as ?result RouteSource) { path: "", source: "" })))
+        (let ((src : RouteSource (default (as ?value RouteSource) { path: "", source: "" })))
           (do
             (emit HANDOFF_REQUESTED { prompt: (str/concat @entity.brief "\n\n--- An example program in this language (" @entity.example "; adapt it, do not copy what the request does not ask for) ---\n" @src.source (if (= @entity.failure "") "" (str/concat "\n\n--- The earlier hand-off failed " @entity.failure)) "\n\n--- The request as it was given ---\n" @entity.prompt), file: @entity.file, provider: @entity.provider, model: @entity.model, scope: [@entity.file], maxRepairs: @entity.maxRepairs, create: true })
             (emit HANDOFF_LOG { mode: @entity.mode, brief: (str/concat @entity.brief " [example " @entity.example "]") })))
@@ -465,11 +465,11 @@ orbital CodingRouterOrbital {
         error : string!
       }
       EXAMPLE_READ {
-        result : SExpr!
+        value : SExpr!
       }
         @description "behavior/source: the chosen example's path and source."
       EXTRA_READ {
-        result : SExpr!
+        value : SExpr!
       }
         @description "behavior/source: the extra example's path and source, beside a reused organism."
       EXTRA_UNREAD {
@@ -555,6 +555,7 @@ orbital CodingRouterOrbital {
 
   trait RouteHttp = Http.traits.HttpClient {
     config {
+      stepOwner: program
       host: "127.0.0.1"
       port: 1234
       tls: false
@@ -588,31 +589,37 @@ orbital CodingChatOrbital {
   }
 
   entity AgentMessage [persistent: agentMessages] {
-    @create none "The thread stamps ownerId with the signed-in person and reads only their own rows."
-    @read (or (= @user.roster false) (!= @user.role "anonymous"))
+    @create (or (= @user.program true) (= @user.roster false) (!= @user.role "anonymous"))
+    @read (or (= @user.roster false) (= (object/get @entity ownerId) @user.id))
+    @update none "No viewer changes these rows: only the program's own steps do (EXEC-FIELD-6)."
+    @delete none "No viewer removes these rows: only the program's own steps do (EXEC-FIELD-6)."
     id : string!
-    ownerId : string! @mock "u1, u2"
+    ownerId : @user! @mock "u1, u2"
     content : string! @mock "A small task list with a done flag, Done: tasks.lolo validates"
   }
 
   entity AgentChat [persistent: agentChats] {
-    @create none "The chat keeper stamps ownerId with the signed-in person and reads only their own rows."
-    @read (or (= @user.roster false) (!= @user.role "anonymous"))
+    @create (or (= @user.program true) (= @user.roster false) (!= @user.role "anonymous"))
+    @read (or (= @user.roster false) (= (object/get @entity ownerId) @user.id))
+    @update (or (= @user.program true) (= @user.roster false) (= (object/get @entity ownerId) @user.id))
+    @delete (or (= @user.program true) (= @user.roster false) (= (object/get @entity ownerId) @user.id))
     id : string!
-    ownerId : string! @mock "u1, u2"
+    ownerId : @user! @mock "u1, u2"
     title : string = ""
     startedAt : instant @mock "2026-12-11T09:00:00+01:00, 2026-12-11T10:30:00+01:00"
-    lastActiveAt : instant!
+    lastActiveAt : instant! @mock "2026-12-11T09:05:00+01:00, 2026-12-11T10:40:00+01:00"
     pendingMessage : string @intrinsic = ""
     pendingReply : string @intrinsic = ""
   }
 
   entity CodingChatFile [persistent: codingChatFiles] {
-    @create none "The coding chat stamps ownerId with the signed-in person and reads only their own rows; an app with an [identity] roster retargets this entity to scope it to its owner."
-    @read (or (= @user.roster false) (!= @user.role "anonymous"))
+    @create (or (= @user.program true) (= @user.roster false) (!= @user.role "anonymous"))
+    @read (or (= @user.roster false) (= (object/get @entity ownerId) @user.id))
+    @update none "No viewer changes these rows: only the program's own steps do (EXEC-FIELD-6)."
+    @delete none "No viewer removes these rows: only the program's own steps do (EXEC-FIELD-6)."
     id : string! @description "The conversation (an AgentChat id) this program belongs to."
-    ownerId : string!
-    file : string! @description "The program's path under the working directory."
+    ownerId : @user! @mock "u1, u2"
+    file : string! @description "The program's path under the working directory." @mock "tasks.lolo, notes.lolo"
   }
 
   entity CodingChatDesk [runtime] {
@@ -728,10 +735,10 @@ orbital CodingChatOrbital {
         (set @entity.phase "failed")
         (emit PREVIEW_SHOWN { phase: "failed", error: (default ?error "") })
       PATH_FOUND -> idle
-        (program/read "" { resolve: true, text: false, path: ?path } { emit: { success: PROGRAM_READ, failure: FILE_LOST } })
+        (program/read "" { resolve: true, text: false, path: ?value.path } { emit: { success: PROGRAM_READ, failure: FILE_LOST } })
       PROGRAM_READ -> idle
         (set @entity.phase "running")
-        (emit STAGE_SHOW { program: ?result.program })
+        (emit STAGE_SHOW { program: ?value.program })
         (emit PREVIEW_SHOWN { phase: "running", error: "" })
       CLOSE -> idle
         (set @entity.phase "closed")
@@ -750,10 +757,10 @@ orbital CodingChatOrbital {
         error : string
       }
       PATH_FOUND {
-        path : string!
+        value : { path : string! }!
       }
       PROGRAM_READ {
-        result : CodingPreviewRead!
+        value : CodingPreviewRead!
       }
       STAGE_SHOW -> internal {
         program : CodingPreviewProgram!
@@ -861,6 +868,8 @@ orbital CodingChatOrbital {
   trait GuestSession = Guest.traits.GuestSession {
     config {
       runs: client
+      guestTrace: false
+      trustGuestGrants: false
     }
   }
   trait GuestLocal = Guest.traits.GuestLocal {}
@@ -966,7 +975,7 @@ orbital CodingChatOrbital {
       FILE_READ -> idle
         (when @entity.fresh (persist create CodingChatFile { id: @entity.chatId, ownerId: @user.id, file: @entity.file } { emit: { failure: CHAT_FILE_UNSAVED } }))
         (set @entity.fresh false)
-        (emit ASSISTANT_FILE { path: (os/path-base @entity.file), content: (default (bytes/to-string ?data) ""), language: "lolo" })
+        (emit ASSISTANT_FILE { path: (os/path-base @entity.file), content: (default (bytes/to-string ?value.data) ""), language: "lolo" })
         (emit ASSISTANT_ANSWERED { reply: (if (= @entity.status 200) @entity.body (str/concat "It does not validate yet (" @entity.code "). " @entity.body)), ephemeral: false })
       FILE_UNREAD -> idle
         (emit ASSISTANT_ANSWERED { reply: (if (= @entity.status 200) @entity.body (str/concat "It did not finish (" @entity.code "). " @entity.body)), ephemeral: false })
@@ -991,7 +1000,7 @@ orbital CodingChatOrbital {
         error : string
       }
       FILE_READ {
-        data : bytes!
+        value : { data : bytes! }!
       }
       FILE_UNREAD {
         error : string!
@@ -1045,7 +1054,7 @@ orbital CodingChatOrbital {
     }
   }
 
-  page "/coding" as CodingChatPage -> CodingLayout, CodingConversationModel, CodingThread, CodingChatKeeper, CodingChat, CodingPreview, CodingPreviewPanel, GuestOpener, GuestSession, GuestLocal, GuestPersonas
-    @label "Coding chat"
+  page "/coding" as CodingChatPage -> CodingLayout, CodingConversationModel, CodingThread, CodingChatKeeper, CodingChat, CodingPreview, CodingPreviewPanel, GuestOpener, GuestSession, GuestLocal, GuestPersonas [access: public]
   page boot as GuestPlanBoot -> GuestPlan, GuestPlanStream
+    @label "Coding chat"
 }

@@ -4,10 +4,13 @@ app coder-docex-picker [
 ]
 orbital PickerOrbital {
   uses Browse from "std/behaviors/std-browse"
+  uses SeedRows from "std/behaviors/std-seed-instances"
 
   entity Book [persistent: docex_picker_books, browser] {
-    @create none "A program that holds these rows signs no one in, so any visitor may create them."
-    @read none "This program declares no identity entity, so it has no signed-in viewer to scope reads to: every visitor may read these rows."
+    @create (or (= @user.program true) (= @user.roster false) (!= @user.role "anonymous"))
+    @read (or (= @user.roster false) (!= @user.role "anonymous"))
+    @update none "No viewer changes these rows: only the program's own steps do (EXEC-FIELD-6)."
+    @delete none "No viewer removes these rows: only the program's own steps do (EXEC-FIELD-6)."
     id : string!
     name : string!
     author : string = ""
@@ -17,6 +20,8 @@ orbital PickerOrbital {
       { id: "B-3", name: "The Art of Computer Programming", author: "Knuth" }
     ]
   }
+
+  trait PickerSeed = SeedRows.traits.SeedInstances { }
 
   trait PickerPage -> Book [client] {
     initial: idle
@@ -66,5 +71,5 @@ orbital PickerOrbital {
     }
   }
 
-  page "/picker" -> PickerPage, BookShelfModel, BookPicked
+  page "/picker" -> PickerSeed, PickerPage, BookShelfModel, BookShelf, BookPicked [access: public]
 }

@@ -5,10 +5,13 @@ app coder-docex-library [
 orbital LibraryOrbital {
   uses Browse from "std/behaviors/std-browse"
   uses StatBand from "std/behaviors/std-stat-band"
+  uses SeedRows from "std/behaviors/std-seed-instances"
 
   entity Book [persistent: docex_books, browser] {
-    @create none "A program that holds these rows signs no one in, so any visitor may create them."
-    @read none "This program declares no identity entity, so it has no signed-in viewer to scope reads to: every visitor may read these rows."
+    @create (or (= @user.program true) (= @user.roster false) (!= @user.role "anonymous"))
+    @read (or (= @user.roster false) (!= @user.role "anonymous"))
+    @update none "No viewer changes these rows: only the program's own steps do (EXEC-FIELD-6)."
+    @delete none "No viewer removes these rows: only the program's own steps do (EXEC-FIELD-6)."
     id : string!
     name : string!
     author : string = ""
@@ -23,6 +26,8 @@ orbital LibraryOrbital {
   entity LibraryView [runtime] {
     id : string!
   }
+
+  trait LibrarySeed = SeedRows.traits.SeedInstances { }
 
   trait LibraryPage -> LibraryView [client] {
     initial: idle
@@ -61,5 +66,5 @@ orbital LibraryOrbital {
     }
   }
 
-  page "/library" -> LibraryPage, BookShelfModel
+  page "/library" -> LibrarySeed, LibraryPage, BookShelfModel, BookShelf, BookFacts [access: public]
 }

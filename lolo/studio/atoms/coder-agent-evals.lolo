@@ -2,8 +2,8 @@ app coder-agent-evals [
   version: "1.0.0",
   stdio: [out],
   exec: [env ORB_BIN, "orb"],
-  env: ["AGENT_EVALS_CASES", "ORB_BIN", "PATH", "HOME"],
-  fs: { cwd: "**": [read, write, create, remove, meta], env AGENT_EVALS_CASES: "**": [read] },
+  env: ["PATH", "HOME"],
+  fs: { cwd: "**": [read, write, create, remove], env AGENT_EVALS_CASES: "**": [read] },
   description: "studio-agent-evals — measures the coding agent (studio-coding-agent) as a creator and as a fixer. On INIT it makes the directory it runs in the working directory (os/chdir, which the coding agent's FIX_REQUESTED resolves the file under) and plays every case of the `cases` knob in order, one at a time. A case names a file under `workDir`/<case id>/ in the working directory; its `start` and `brief` files are read from the folder the AGENT_EVALS_CASES variable names; a create case starts from the case's `start` file or from no file at all, the start file is first written as it is and must pass `orb validate --deny-warnings` (the agent's gate; a start that does not is a prepare-failed case, not charged to the agent); a fix case then breaks the copy by its `breaks` (at least one; each `find` is found exactly once in the start file and replaced by its `replace`, in order). The agent gets the case's prompt (the `prompt` text, or the text of the `brief` file) through FIX_REQUESTED (`create: true` for a create case), with writes scoped to that file and the case's repair budget. When it answers (AGENT_FINISHED) the file is read back and lowered, and every declared check is judged on the lowered program: field (an entity field, its values and default), instances (how many rows an entity declares), composed (a trait composed from a ref onto an entity), persists (a persist action on an entity anywhere), renders (a trait, or any trait, renders a pattern, with exactly these fields in this order), page (a page at a path whose trait embeds these traits, by ref or name, in this order), reuses (an orbital `uses` the behavior `ref` with each of `knobs` set to that text, and for each of `items` the list knob holds a row with every field of `match` at that text), avoids (no orbital `uses` any behavior in `refs`), configures (an orbital that `uses` the behavior `ref`, or any of `refs`, overrides each of `traitKnobs`, a trait's knob, to that number or text) and restored (the fixed file lowers to the same program as the start file, so an equivalent spelling such as `bool` for `boolean` counts). A case passes when the agent answered valid and every check holds. Each case is printed as one scorecard line and appended as one JSON row, with the run label, to `workDir`/results.jsonl; the run ends with one summary line."
 ]
 ;; @capabilities "evaluate a coding agent, creator eval, fixer eval, declared checks on the lowered program, eval scorecard, pass rate"
@@ -126,7 +126,7 @@ orbital StudioAgentEvals {
       DIR_MADE -> running when (!= (default @entity.current.start "") "")
         (os/read-file { anchor: { env: "AGENT_EVALS_CASES" } path: (default @entity.current.start "") } { emit: { success: START_READ, failure: PREP_FAILED } })
       START_READ -> running
-        (emit START_TEXT { text: (default (bytes/to-string ?data) "") })
+        (emit START_TEXT { text: (default (bytes/to-string ?value.data) "") })
       START_TEXT -> running when (and (= @entity.current.kind "fix") (= (array/len (default @entity.current.breaks [])) 0))
         (emit PREP_FAILED { error: "the fix case declares no breaks" })
       START_TEXT -> running when (and (= @entity.current.kind "fix") (array/some (default @entity.current.breaks []) (fn b (!= (array/len (str/split ?text @b.find)) 2))))
@@ -135,7 +135,7 @@ orbital StudioAgentEvals {
         (set @entity.original ?text)
         (program/read ?text { emit: { success: ORIGINAL_READ, failure: ORIGINAL_UNREAD } })
       ORIGINAL_READ -> running
-        (set @entity.originalProgram @payload.result)
+        (set @entity.originalProgram @payload.value)
         (os/write-file { anchor: "cwd" path: @entity.dest } (bytes/from-string @entity.original) { emit: { success: START_WRITTEN, failure: PREP_FAILED } })
       START_WRITTEN -> running
         (emit START_CHECK { stage: "preflight", argv: ["validate", @entity.dest, "--deny-warnings"] })
@@ -152,7 +152,7 @@ orbital StudioAgentEvals {
       FILE_READY -> running when (!= (default @entity.current.brief "") "")
         (os/read-file { anchor: { env: "AGENT_EVALS_CASES" } path: (default @entity.current.brief "") } { emit: { success: BRIEF_READ, failure: PREP_FAILED } })
       BRIEF_READ -> running
-        (emit ASK { prompt: (default (bytes/to-string ?data) "") })
+        (emit ASK { prompt: (default (bytes/to-string ?value.data) "") })
       ASK -> running
         (set @entity.startedAt (time/now))
         (emit FIX_REQUESTED { prompt: ?prompt, file: @entity.dest, provider: @config.provider, model: @config.model, scope: [@entity.dest], maxRepairs: (default @entity.current.maxRepairs 2), create: (= @entity.current.kind "create") })
@@ -169,14 +169,14 @@ orbital StudioAgentEvals {
         (set @entity.model ?model)
         (os/read-file { anchor: "cwd" path: @entity.dest } { emit: { success: AFTER_READ, failure: AFTER_FAILED } })
       AFTER_READ -> running
-        (set @entity.after (default (bytes/to-string ?data) ""))
-        (program/read (default (bytes/to-string ?data) "") { emit: { success: PROGRAM_READ, failure: PROGRAM_UNREAD } })
+        (set @entity.after (default (bytes/to-string ?value.data) ""))
+        (program/read (default (bytes/to-string ?value.data) "") { emit: { success: PROGRAM_READ, failure: PROGRAM_UNREAD } })
       AFTER_FAILED -> running
         (emit GRADED { verdicts: (array/map @entity.current.checks (fn c { label: (str/concat @c.kind " (no file: " ?error ")"), ok: false })) })
       PROGRAM_UNREAD -> running
         (emit GRADED { verdicts: (array/map @entity.current.checks (fn c { label: (str/concat @c.kind " (the file does not lower)"), ok: false })) })
       PROGRAM_READ -> running
-        (let ((prog @payload.result))
+        (let ((prog @payload.value))
           (let ((ents (array/flatten (array/map @prog.orbitals (fn o (array/concat [@o.entity] (default @o.auxiliaryEntities []))))))
                 (trs (array/flatten (array/map @prog.orbitals (fn o @o.traits))))
                 (pgs (array/flatten (array/map @prog.orbitals (fn o (default @o.pages [])))))
@@ -295,13 +295,13 @@ orbital StudioAgentEvals {
         @description "The coding agent answered the case."
       DIR_MADE { }
       FILE_READY { }
-      START_READ { data : bytes! }
-      AFTER_READ { data : bytes! }
-      BRIEF_READ { data : bytes! }
+      START_READ { value : { data : bytes! }! }
+      AFTER_READ { value : { data : bytes! }! }
+      BRIEF_READ { value : { data : bytes! }! }
       AFTER_FAILED { error : string! }
-      PROGRAM_READ { result : AgentEvalProgram! }
+      PROGRAM_READ { value : AgentEvalProgram! }
       PROGRAM_UNREAD { error : string! }
-      ORIGINAL_READ { result : AgentEvalProgram! }
+      ORIGINAL_READ { value : AgentEvalProgram! }
       ORIGINAL_UNREAD { error : string! }
       ROW_SAVED { }
       ROW_FAILED { error : string! }

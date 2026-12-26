@@ -5,9 +5,12 @@ app coder-docex-greeting [
 ]
 
 orbital GreetingOrbital {
+  uses SeedRows from "std/behaviors/std-seed-instances"
   entity City [persistent: docex_cities, browser] {
-    @create none "A program that holds these rows signs no one in, so any visitor may create them."
-    @read none "This program declares no identity entity, so it has no signed-in viewer to scope reads to: every visitor may read these rows."
+    @create (or (= @user.program true) (= @user.roster false) (!= @user.role "anonymous"))
+    @read (or (= @user.roster false) (!= @user.role "anonymous"))
+    @update none "No viewer changes these rows: only the program's own steps do (EXEC-FIELD-6)."
+    @delete none "No viewer removes these rows: only the program's own steps do (EXEC-FIELD-6)."
     id : string!
     name : string!
     instances [
@@ -23,6 +26,8 @@ orbital GreetingOrbital {
       { id: "C-2", name: "Rijad" }
     ]
   }
+
+  trait GreetingSeed = SeedRows.traits.SeedInstances { }
 
   trait GreetingView -> City [client] {
     initial: idle
@@ -81,5 +86,5 @@ orbital GreetingOrbital {
     }
   }
 
-  page "/greeting" -> GreetingView
+  page "/greeting" -> GreetingSeed, GreetingView, Greeting [access: public]
 }

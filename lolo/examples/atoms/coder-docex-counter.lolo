@@ -38,5 +38,5 @@ orbital CounterOrbital {
     }
   }
 
-  page "/counter" -> Counting
+  page "/counter" -> Counting [access: public]
 }

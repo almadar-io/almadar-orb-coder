@@ -49,7 +49,7 @@ orbital OrderOrbital {
     }
   }
 
-  page "/orders" -> OrderLifecycle
+  page "/orders" -> OrderLifecycle [access: public]
 }
 
 orbital NotificationOrbital {
@@ -80,5 +80,5 @@ orbital NotificationOrbital {
     }
   }
 
-  page "/notices" -> NoticeBoard
+  page "/notices" -> NoticeBoard [access: public]
 }

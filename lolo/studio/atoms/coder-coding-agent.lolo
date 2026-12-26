@@ -2,11 +2,11 @@ app coder-coding-agent [
   version: "1.1.0",
   inbound: ["cli-agent"],
   exec: [env ORB_BIN, "orb", "git", "pnpm"],
-  env: ["PATH", "HOME", "ORB_BIN", "ALMADAR_VECTORS_DIR", "EMBEDDING_PROVIDER", "EMBEDDING_API_KEY", "OPENAI_API_KEY", "OPEN_ROUTER_API_KEY", "EMBEDDING_MODEL", "LMSTUDIO_EMBEDDING_MODEL", "LMSTUDIO_HOST"],
+  env: ["PATH", "HOME", "ORBGEN_HOST", "ORBGEN_PORT", "MASAR_HOST", "MASAR_PORT", "ALMADAR_VECTORS_DIR", "EMBEDDING_PROVIDER", "EMBEDDING_API_KEY", "OPENAI_API_KEY", "OPEN_ROUTER_API_KEY", "EMBEDDING_MODEL", "LMSTUDIO_EMBEDDING_MODEL", "LMSTUDIO_HOST"],
   stdio: [err],
-  fs: { cwd: "**/*.lolo": [read, write], cwd: "**": [meta], cwd: "node_modules/**": [read], "~/.orb/node_modules/**": [read], "~/.almadar/sidecars/**": [read], "~/.almadar/vectors/**": [read, write, remove, create], env ALMADAR_VECTORS_DIR: "**": [read, write, remove, create] },
-  net: { "127.0.0.1:1234": [tcp], "api.anthropic.com:443": [tcp], "api.deepseek.com:443": [tcp], "api.moonshot.ai:443": [tcp], "api.openai.com:443": [tcp], "openrouter.ai:443": [tcp] },
-  description: "studio-coding-agent — the terminal coding agent behind `orb agent [--provider <p>] [--model <m>] -p \"<prompt>\" <file.lolo>`. std-args reads the flags: --scope (repeatable) names the only files the run may write or edit (std-agent-file-tools SCOPE_SET; reads stay open, none given lets every project .lolo file be written); the provider (one of openai, anthropic, deepseek, kimi, openrouter, orbgen, masar, lmstudio) and the model are chosen per run and default to the `provider` and `model` knobs. Each provider has its own std-llm instance and its own chat-wire chain (host, port, tls and credential header are literals, so the net grant names every server); LlmRoute sends the tool loop's and the fix loop's model calls to the instance of the run's provider. std-agent-tool-loop answers the prompt through that instance with coding tools as config: read_file, write_file, search_file, read_lines and edit_file (one exact text found once) on the project's .lolo files (the fs grant is anchored at the directory `orb` runs in and names `**/*.lolo`, the host checks every resolved path against it) and run_command, which asks to run `orb` (the binary ORB_BIN names when it is set, so a run under a dev build asks the same build), `git` or `pnpm`. None of the three tools is fire-and-forget: each answers the loop with TOOL_RESULT (the file text, `written`, or `exit <code>` followed by the output) or TOOL_FAILED (an unreadable file, a refused, denied or failed command), so the model sees every outcome. A command waits in awaitingApproval until the viewer answers RUN_APPROVED or RUN_DENIED, unless `command subcommand` is listed in the `autoApprove` knob (a command outside the `commands` allowlist is refused without asking). Each approved command runs through its own std-cli runner. When the loop replies, the file is read, lowered with program/read and handed to std-agent-fix-loop (`program/validate`, 0 errors and 0 warnings, nothing written); a repair goes back to the loop as the next turn until the program validates or `maxRepairs` runs out. A program that validates answers `valid: <file>` (status 200, exit 0), a run that gives up answers the reason (status 500, exit 1), and a call without a prompt, with a provider outside the list, or without exactly one file answers the usage (status 400, exit 2). The orbgen and masar servers are declared deployment knobs with no default (orbgenHost, orbgenPort, orbgenTls, masarHost, masarPort, masarTls), so a composer that selects either provider sets all three as literals and names host:port in its own net grant; lmstudio is 127.0.0.1:1234, the grant the std composers carry."
+  fs: { cwd: "**/*.lolo": [read, write], cwd: "node_modules/**": [read], "~/.orb/node_modules/**": [read], "~/.almadar/sidecars/**": [read], "~/.almadar/vectors/**": [read, write, remove, create], env ALMADAR_VECTORS_DIR: "**": [read, write, remove, create] },
+  net: { "127.0.0.1:1234": [tcp], "api.anthropic.com:443": [tcp], "api.deepseek.com:443": [tcp], "api.moonshot.ai:443": [tcp], "api.openai.com:443": [tcp], "openrouter.ai:443": [tcp], env ORBGEN_HOST, env ORBGEN_PORT: [tcp], env MASAR_HOST, env MASAR_PORT: [tcp] },
+  description: "studio-coding-agent — the terminal coding agent behind `orb agent [--provider <p>] [--model <m>] -p \"<prompt>\" <file.lolo>`. std-args reads the flags: --scope (repeatable) names the only files the run may write or edit (std-agent-file-tools SCOPE_SET; reads stay open, none given lets every project .lolo file be written); the provider (one of openai, anthropic, deepseek, kimi, openrouter, orbgen, masar, lmstudio) and the model are chosen per run and default to the `provider` and `model` knobs. Each provider has its own std-llm instance and its own chat-wire chain (host, port, tls and credential header are literals, so the net grant names every server); LlmRoute sends the tool loop's and the fix loop's model calls to the instance of the run's provider. std-agent-tool-loop answers the prompt through that instance with coding tools as config: read_file, write_file, search_file, read_lines and edit_file (one exact text found once) on the project's .lolo files (the fs grant is anchored at the directory `orb` runs in and names `**/*.lolo`, the host checks every resolved path against it) and run_command, which asks to run `orb` (the binary ORB_BIN names when it is set, so a run under a dev build asks the same build), `git` or `pnpm`. None of the three tools is fire-and-forget: each answers the loop with TOOL_RESULT (the file text, `written`, or `exit <code>` followed by the output) or TOOL_FAILED (an unreadable file, a refused, denied or failed command), so the model sees every outcome. A command waits in awaitingApproval until the viewer answers RUN_APPROVED or RUN_DENIED, unless `command subcommand` is listed in the `autoApprove` knob (a command outside the `commands` allowlist is refused without asking). Each approved command runs through its own std-cli runner. When the loop replies, the file is read, lowered with program/read and handed to std-agent-fix-loop (`program/validate`, 0 errors and 0 warnings, nothing written); a repair goes back to the loop as the next turn until the program validates or `maxRepairs` runs out. A program that validates answers `valid: <file>` (status 200, exit 0), a run that gives up answers the reason (status 500, exit 1), and a call without a prompt, with a provider outside the list, or without exactly one file answers the usage (status 400, exit 2). The orbgen and masar servers are read from the environment at boot (ORBGEN_HOST, ORBGEN_PORT, MASAR_HOST, MASAR_PORT, env-anchored net grants; the request atom reads them and sends them with every call), with the orbgenTls and masarTls knobs for TLS; lmstudio is 127.0.0.1:1234, the grant the std composers carry."
 ]
 ;; @capabilities "terminal coding agent, edit project lolo files, run orb validate, repair a program until it validates, approve a command before it runs, choose the LLM provider and model per run"
 uses Spec from "coder/coder-coding-agent-spec"
@@ -105,20 +105,8 @@ orbital CodingAgentOrbital {
     provider : "openai" | "anthropic" | "deepseek" | "kimi" | "openrouter" | "orbgen" | "masar" | "lmstudio" = openai
       @label "LLM provider"
       @tier "policy"
-    orbgenHost : string
-      @label "orbgen host"
-      @tier "infra"
-    orbgenPort : number
-      @label "orbgen port"
-      @tier "infra"
     orbgenTls : boolean
       @label "orbgen TLS"
-      @tier "infra"
-    masarHost : string
-      @label "masar host"
-      @tier "infra"
-    masarPort : number
-      @label "masar port"
       @tier "infra"
     masarTls : boolean
       @label "masar TLS"
@@ -162,7 +150,6 @@ orbital CodingAgentOrbital {
     callId : string @description "The tool call the loop waits on." = ""
     creating : boolean @description "The run writes or changes the file (create), rather than only making it validate." = false
     dueNote : string @description "What the opening turn is told when it reaches its write budget." = ""
-    dueOpen : boolean @description "The turn still owes its first write, so orb reference is refused." = false
     lookups : number @description "orb reference calls since the last orb validate." = 0
     cwd : string @description "The directory orb runs in; a relative file is resolved under it." = ""
     path : string @description "The absolute path of the file, read with what sits beside it." = ""
@@ -257,7 +244,7 @@ orbital CodingAgentOrbital {
         (set @entity.maxRepairs (default ?maxRepairs @config.maxRepairs))
         (os/cwd { emit: { success: CWD_READ, failure: CWD_FAILED } })
       CWD_READ -> idle
-        (set @entity.cwd ?path)
+        (set @entity.cwd ?value.path)
         (emit RUN_START {})
       CWD_FAILED -> idle
         (emit AGENT_ANSWERED { status: 500, body: (str/concat "could not read the working directory: " (default ?error "")), code: "no-working-directory" })
@@ -349,7 +336,7 @@ orbital CodingAgentOrbital {
         @description "Internal: the run is configured (from the command line or a fix request); start the first turn."
         @tier "internal"
       CWD_READ -> internal {
-        path : string!
+        value : { path : string! }!
       }
         @description "Internal: the os/cwd answer."
         @tier "internal"
@@ -483,7 +470,6 @@ orbital CodingAgentOrbital {
       maxReadChars: 100000
     }
     listens {
-      *.TOOL_PENDING -> TOOL_PENDING
       PdfText.PDF_TEXT -> PDF_TEXT
       PdfText.PDF_NO_TEXT -> PDF_NO_TEXT
       PdfText.PDF_FAILED -> PDF_FAILED
@@ -514,45 +500,56 @@ orbital CodingAgentOrbital {
         @label "Allowed commands not in autoApprove"
         @tier "policy"
         @description "ask: wait for the viewer's approval; refuse: answer the tool call as refused, for a run with no viewer."
+      callKeyPrefix : string = "tool-call:"
+        @label "Call key prefix"
+        @description "The start of the key std-agent-tool-loop gives a dispatched tool call; the call id follows it."
+        @tier "policy"
     }
     initial: ready
 
     state ready {
       INIT -> ready
-      TOOL_PENDING -> ready
-        (set @entity.callId @payload.callId)
-        (set @entity.dueOpen (default ?dueOpen false))
       RUN_MODE -> ready
         (set @entity.creating ?create)
-      FIND_BEHAVIORS -> ready when (and (not @entity.dueOpen) (>= @entity.lookups @config.lookupsPerValidate))
+      FIND_BEHAVIORS -> ready when (and (not (default ?dueOpen false)) (>= @entity.lookups @config.lookupsPerValidate))
+        (set @entity.callId (str/slice @payload.key (str/len @config.callKeyPrefix)))
         (emit TOOL_FAILED { callId: @entity.callId, error: "refused: run orb validate and fix the issue it names before looking up more" })
-      FIND_BEHAVIORS -> ready when (or @entity.dueOpen (< @entity.lookups @config.lookupsPerValidate))
-        (set @entity.lookups (if @entity.dueOpen @entity.lookups (+ @entity.lookups 1)))
-        (emit LOOKUP_FIND { query: ?query })
-      ORB_READ_BEHAVIOR -> ready when (and (not @entity.dueOpen) (>= @entity.lookups @config.lookupsPerValidate))
+      FIND_BEHAVIORS -> ready when (or (default ?dueOpen false) (< @entity.lookups @config.lookupsPerValidate))
+        (set @entity.lookups (if (default ?dueOpen false) @entity.lookups (+ @entity.lookups 1)))
+        (emit LOOKUP_FIND { key: ?key, query: ?query })
+      ORB_READ_BEHAVIOR -> ready when (and (not (default ?dueOpen false)) (>= @entity.lookups @config.lookupsPerValidate))
+        (set @entity.callId (str/slice @payload.key (str/len @config.callKeyPrefix)))
         (emit TOOL_FAILED { callId: @entity.callId, error: "refused: run orb validate and fix the issue it names before looking up more" })
-      ORB_READ_BEHAVIOR -> ready when (or @entity.dueOpen (< @entity.lookups @config.lookupsPerValidate))
-        (set @entity.lookups (if @entity.dueOpen @entity.lookups (+ @entity.lookups 1)))
-        (emit LOOKUP_READ { spec: ?spec, from: ?from, to: ?to })
-      RUN_REQUESTED -> ready when (and (= @payload.command "orb") (= (default (array/first @payload.args) "") "reference") @entity.dueOpen @entity.creating)
+      ORB_READ_BEHAVIOR -> ready when (or (default ?dueOpen false) (< @entity.lookups @config.lookupsPerValidate))
+        (set @entity.lookups (if (default ?dueOpen false) @entity.lookups (+ @entity.lookups 1)))
+        (emit LOOKUP_READ { key: ?key, spec: ?spec, from: ?from, to: ?to })
+      RUN_REQUESTED -> ready when (and (= @payload.command "orb") (= (default (array/first @payload.args) "") "reference") (default ?dueOpen false) @entity.creating)
+        (set @entity.callId (str/slice @payload.key (str/len @config.callKeyPrefix)))
         (emit TOOL_FAILED { callId: @entity.callId, error: "refused: write the file first with write_file; then look up only what orb validate names" })
-      RUN_REQUESTED -> ready when (and (= @payload.command "orb") (= (default (array/first @payload.args) "") "reference") (not @entity.dueOpen) (>= @entity.lookups @config.lookupsPerValidate))
+      RUN_REQUESTED -> ready when (and (= @payload.command "orb") (= (default (array/first @payload.args) "") "reference") (not (default ?dueOpen false)) (>= @entity.lookups @config.lookupsPerValidate))
+        (set @entity.callId (str/slice @payload.key (str/len @config.callKeyPrefix)))
         (emit TOOL_FAILED { callId: @entity.callId, error: "refused: run orb validate and fix the issue it names before looking up more" })
-      RUN_REQUESTED -> running when (and (= @payload.command "orb") (not (and (= (default (array/first @payload.args) "") "reference") @entity.dueOpen @entity.creating)) (not (and (= (default (array/first @payload.args) "") "reference") (>= @entity.lookups @config.lookupsPerValidate))) (array/includes @config.commands @payload.command) (array/includes @config.autoApprove (str/concat @payload.command " " (default (array/first @payload.args) ""))))
+      RUN_REQUESTED -> running when (and (= @payload.command "orb") (not (and (= (default (array/first @payload.args) "") "reference") (default ?dueOpen false) @entity.creating)) (not (and (= (default (array/first @payload.args) "") "reference") (>= @entity.lookups @config.lookupsPerValidate))) (array/includes @config.commands @payload.command) (array/includes @config.autoApprove (str/concat @payload.command " " (default (array/first @payload.args) ""))))
+        (set @entity.callId (str/slice @payload.key (str/len @config.callKeyPrefix)))
         (emit RUN_ORB { stage: "run", argv: @payload.args })
         (set @entity.lookups (if (= (default (array/first @payload.args) "") "validate") 0 (if (= (default (array/first @payload.args) "") "reference") (+ @entity.lookups 1) @entity.lookups)))
       RUN_REQUESTED -> running when (and (= @payload.command "git") (array/includes @config.commands @payload.command) (array/includes @config.autoApprove (str/concat @payload.command " " (default (array/first @payload.args) ""))))
+        (set @entity.callId (str/slice @payload.key (str/len @config.callKeyPrefix)))
         (emit RUN_GIT { stage: "run", argv: @payload.args })
       RUN_REQUESTED -> running when (and (= @payload.command "pnpm") (array/includes @config.commands @payload.command) (array/includes @config.autoApprove (str/concat @payload.command " " (default (array/first @payload.args) ""))))
+        (set @entity.callId (str/slice @payload.key (str/len @config.callKeyPrefix)))
         (emit RUN_PNPM { stage: "run", argv: @payload.args })
       RUN_REQUESTED -> ready when (and (= @config.unlisted "refuse") (array/includes @config.commands @payload.command) (not (array/includes @config.autoApprove (str/concat @payload.command " " (default (array/first @payload.args) "")))))
+        (set @entity.callId (str/slice @payload.key (str/len @config.callKeyPrefix)))
         (emit TOOL_FAILED { callId: @entity.callId, error: (str/concat "refused: `" @payload.command " " (default (array/first @payload.args) "") "` does not run unattended; allowed: " (str/join @config.autoApprove ", ")) })
       RUN_REQUESTED -> awaitingApproval when (and (= @config.unlisted "ask") (array/includes @config.commands @payload.command) (not (array/includes @config.autoApprove (str/concat @payload.command " " (default (array/first @payload.args) "")))))
+        (set @entity.callId (str/slice @payload.key (str/len @config.callKeyPrefix)))
         (set @entity.pendingCommand @payload.command)
         (set @entity.pendingArgs @payload.args)
         (set @entity.name (str/concat @payload.command " " (str/join @payload.args " ")))
         (emit ASSISTANT_CONFIRM_REQUESTED { callId: @entity.callId, tool: @payload.command, says: (str/concat "Run " @payload.command " " (str/join @payload.args " ")), arguments: (json/stringify { command: @payload.command, args: @payload.args }) })
       RUN_REQUESTED -> ready when (not (array/includes @config.commands @payload.command))
+        (set @entity.callId (str/slice @payload.key (str/len @config.callKeyPrefix)))
         (emit TOOL_FAILED { callId: @entity.callId, error: (str/concat "refused: " @payload.command " is not an allowed command") })
     }
 
@@ -582,6 +579,7 @@ orbital CodingAgentOrbital {
         tool : string!
         says : string!
         arguments : string!
+        summary : string
       }
         @description "Ask the person in the conversation to approve the pending command (std-agent-session's confirm card); the chat keeper relays the answer back as TOOL_CONFIRM_RELAYED or TOOL_DECLINE_RELAYED."
       TOOL_RESULT -> external {
@@ -615,11 +613,13 @@ orbital CodingAgentOrbital {
         @description "Internal: run the approved pnpm command."
         @tier "internal"
       LOOKUP_FIND -> external {
+        key : CallKey
         query : string!
       }
         @description "Internal: a catalog search within the lookup budget, for BehaviorSearch."
         @tier "internal"
       LOOKUP_READ -> external {
+        key : CallKey
         spec : string!
         from : number?
         to : number?
@@ -630,32 +630,32 @@ orbital CodingAgentOrbital {
 
     listens {
       RUN_REQUESTED -> input {
+        key : CallKey @description "The loop's key for the call, filled by std-agent-tool-loop: `tool-call:` followed by the call id"
+        dueOpen : boolean? @description "Filled by std-agent-tool-loop (receivesDue): the turn still owes its first write"
         command : string!
         args : [string]!
       }
         @description "Ask to run an allowlisted command; it runs only after the viewer approves, unless it is in autoApprove."
         @synonyms "run command, orb validate, git status, pnpm"
       FIND_BEHAVIORS -> input {
+        key : CallKey @description "The loop's key for the call, filled by std-agent-tool-loop: `tool-call:` followed by the call id"
+        dueOpen : boolean? @description "Filled by std-agent-tool-loop (receivesDue): the turn still owes its first write"
         query : string!
       }
         @description "Find installed behaviors by what they do: the best few by meaning, each with its score and description."
         @synonyms "find behaviors, search behaviors, which behavior does this"
       ORB_READ_BEHAVIOR -> input {
+        key : CallKey @description "The loop's key for the call, filled by std-agent-tool-loop: `tool-call:` followed by the call id"
+        dueOpen : boolean? @description "Filled by std-agent-tool-loop (receivesDue): the turn still owes its first write"
         spec : string! @description "The behavior, for example std/behaviors/std-delay"
         from : number? @description "First line to read (counted from 1)"
         to : number? @description "Last line to read (included)"
       }
         @description "Give a behavior's .lolo source to read as a worked example; with from and to, only those lines, numbered."
         @synonyms "read behavior, source, example"
-      AgentTools.TOOL_PENDING -> TOOL_PENDING
       CodingAgent.RUN_MODE -> RUN_MODE
       *.TOOL_CONFIRM_RELAYED -> RUN_APPROVED
       *.TOOL_DECLINE_RELAYED -> RUN_DENIED
-      TOOL_PENDING {
-        callId : string!
-        tool : string!
-        dueOpen : boolean
-      }
       RUN_MODE {
         create : boolean!
       }
@@ -734,9 +734,9 @@ orbital CodingAgentOrbital {
         { roles: ["member"], event: "AgentFileTools.SEARCH_FILE", payload: [{ name: "path", type: "string", required: true, description: "A .lolo file under the project." }, { name: "text", type: "string", required: true, description: "The exact text to look for; every line holding it is answered with its line number." }] },
         { roles: ["member"], event: "AgentFileTools.READ_LINES", payload: [{ name: "path", type: "string", required: true, description: "A .lolo file under the project." }, { name: "from", type: "number", required: true, description: "The first line, counted from 1." }, { name: "to", type: "number", required: true, description: "The last line, included." }] },
         { roles: ["member"], event: "AgentFileTools.EDIT_FILE", due: true, payload: [{ name: "path", type: "string", required: true, description: "A .lolo file under the project." }, { name: "oldText", type: "string", required: true, description: "The exact text to replace, copied from the file with enough surrounding lines that it is found exactly once." }, { name: "newText", type: "string", required: true, description: "The text to put in its place." }] },
-        { roles: ["member"], event: "CodingTools.ORB_READ_BEHAVIOR", payload: [{ name: "spec", type: "string", required: true, description: "The behavior, for example almadar-behaviors/studio-chrome or std/behaviors/std-delay." }, { name: "from", type: "number", required: true, description: "First line to read, counted from 1." }, { name: "to", type: "number", required: true, description: "Last line to read; the answer starts with the file's line count, so read about 120 lines at a time." }] },
-        { roles: ["member"], event: "CodingTools.FIND_BEHAVIORS", payload: [{ name: "query", type: "string", required: true, description: "What the behavior should do, in plain words." }] },
-        { roles: ["member"], event: "CodingTools.RUN_REQUESTED", payload: [{ name: "command", type: "string", required: true, values: ["orb", "git", "pnpm"] }, { name: "args", type: "[string]", required: true, description: "The arguments, for example [\"validate\", \"app.lolo\"]." }] }
+        { roles: ["member"], event: "CodingTools.ORB_READ_BEHAVIOR", receivesDue: true, payload: [{ name: "spec", type: "string", required: true, description: "The behavior, for example almadar-behaviors/studio-chrome or std/behaviors/std-delay." }, { name: "from", type: "number", required: true, description: "First line to read, counted from 1." }, { name: "to", type: "number", required: true, description: "Last line to read; the answer starts with the file's line count, so read about 120 lines at a time." }] },
+        { roles: ["member"], event: "CodingTools.FIND_BEHAVIORS", receivesDue: true, payload: [{ name: "query", type: "string", required: true, description: "What the behavior should do, in plain words." }] },
+        { roles: ["member"], event: "CodingTools.RUN_REQUESTED", receivesDue: true, payload: [{ name: "command", type: "string", required: true, values: ["orb", "git", "pnpm"] }, { name: "args", type: "[string]", required: true, description: "The arguments, for example [\"validate\", \"app.lolo\"]." }] }
       ]
     }
     listens {
@@ -1093,7 +1093,7 @@ orbital CodingAgentOrbital {
       LLM_CALL_TOOLS_OPEN_AI -> external {
         messages : [AgentChatMessage]!
         tools : [LlmToolDef]!
-        instructions : string
+        instructions : string?
         maxSteps : number
         key : string
         model : string
@@ -1120,7 +1120,7 @@ orbital CodingAgentOrbital {
       LLM_CALL_TOOLS_ANTHROPIC -> external {
         messages : [AgentChatMessage]!
         tools : [LlmToolDef]!
-        instructions : string
+        instructions : string?
         maxSteps : number
         key : string
         model : string
@@ -1147,7 +1147,7 @@ orbital CodingAgentOrbital {
       LLM_CALL_TOOLS_DEEP_SEEK -> external {
         messages : [AgentChatMessage]!
         tools : [LlmToolDef]!
-        instructions : string
+        instructions : string?
         maxSteps : number
         key : string
         model : string
@@ -1174,7 +1174,7 @@ orbital CodingAgentOrbital {
       LLM_CALL_TOOLS_KIMI -> external {
         messages : [AgentChatMessage]!
         tools : [LlmToolDef]!
-        instructions : string
+        instructions : string?
         maxSteps : number
         key : string
         model : string
@@ -1201,7 +1201,7 @@ orbital CodingAgentOrbital {
       LLM_CALL_TOOLS_OPEN_ROUTER -> external {
         messages : [AgentChatMessage]!
         tools : [LlmToolDef]!
-        instructions : string
+        instructions : string?
         maxSteps : number
         key : string
         model : string
@@ -1228,7 +1228,7 @@ orbital CodingAgentOrbital {
       LLM_CALL_TOOLS_LM_STUDIO -> external {
         messages : [AgentChatMessage]!
         tools : [LlmToolDef]!
-        instructions : string
+        instructions : string?
         maxSteps : number
         key : string
         model : string
@@ -1255,7 +1255,7 @@ orbital CodingAgentOrbital {
       LLM_CALL_TOOLS_ORB_GEN -> external {
         messages : [AgentChatMessage]!
         tools : [LlmToolDef]!
-        instructions : string
+        instructions : string?
         maxSteps : number
         key : string
         model : string
@@ -1282,7 +1282,7 @@ orbital CodingAgentOrbital {
       LLM_CALL_TOOLS_MASAR -> external {
         messages : [AgentChatMessage]!
         tools : [LlmToolDef]!
-        instructions : string
+        instructions : string?
         maxSteps : number
         key : string
         model : string
@@ -1370,6 +1370,7 @@ orbital CodingAgentOrbital {
 
   trait OpenAiHttp = Http.traits.HttpClient {
     config {
+      stepOwner: program
       host: "api.openai.com"
       port: 443
       tls: true
@@ -1420,6 +1421,7 @@ orbital CodingAgentOrbital {
 
   trait AnthropicHttp = Http.traits.HttpClient {
     config {
+      stepOwner: program
       host: "api.anthropic.com"
       port: 443
       tls: true
@@ -1469,6 +1471,7 @@ orbital CodingAgentOrbital {
 
   trait DeepSeekHttp = Http.traits.HttpClient {
     config {
+      stepOwner: program
       host: "api.deepseek.com"
       port: 443
       tls: true
@@ -1519,6 +1522,7 @@ orbital CodingAgentOrbital {
 
   trait KimiHttp = Http.traits.HttpClient {
     config {
+      stepOwner: program
       host: "api.moonshot.ai"
       port: 443
       tls: true
@@ -1569,6 +1573,7 @@ orbital CodingAgentOrbital {
 
   trait OpenRouterHttp = Http.traits.HttpClient {
     config {
+      stepOwner: program
       host: "openrouter.ai"
       port: 443
       tls: true
@@ -1619,6 +1624,7 @@ orbital CodingAgentOrbital {
 
   trait LmStudioHttp = Http.traits.HttpClient {
     config {
+      stepOwner: program
       host: "127.0.0.1"
       port: 1234
       tls: false
@@ -1634,6 +1640,10 @@ orbital CodingAgentOrbital {
   }
 
   trait OrbGenRequest = Req.traits.HttpRequest {
+    config {
+      hostEnv: "ORBGEN_HOST"
+      portEnv: "ORBGEN_PORT"
+    }
     listens {
       OrbGenRequestDelay.ELAPSED -> RETRY_ELAPSED
       OrbGenRequestDeadline.ELAPSED -> TIMEOUT_ELAPSED
@@ -1666,10 +1676,11 @@ orbital CodingAgentOrbital {
 
   trait OrbGenHttp = Http.traits.HttpClient {
     config {
-      host: @config.orbgenHost
-      port: @config.orbgenPort
+      stepOwner: program
+      host: { anchor: { env: "ORBGEN_HOST" } }
+      port: { anchor: { env: "ORBGEN_PORT" } }
       tls: @config.orbgenTls
-      serverName: @config.orbgenHost
+      serverName: ""
     }
     listens {
       OrbGenRequest.HTTP_SEND -> HTTP_SEND
@@ -1681,6 +1692,10 @@ orbital CodingAgentOrbital {
   }
 
   trait MasarRequest = Req.traits.HttpRequest {
+    config {
+      hostEnv: "MASAR_HOST"
+      portEnv: "MASAR_PORT"
+    }
     listens {
       MasarRequestDelay.ELAPSED -> RETRY_ELAPSED
       MasarRequestDeadline.ELAPSED -> TIMEOUT_ELAPSED
@@ -1713,10 +1728,11 @@ orbital CodingAgentOrbital {
 
   trait MasarHttp = Http.traits.HttpClient {
     config {
-      host: @config.masarHost
-      port: @config.masarPort
+      stepOwner: program
+      host: { anchor: { env: "MASAR_HOST" } }
+      port: { anchor: { env: "MASAR_PORT" } }
       tls: @config.masarTls
-      serverName: @config.masarHost
+      serverName: ""
       credential: @config.apiKey
       credentialHeader: "authorization"
       credentialPrefix: "Bearer "
@@ -1739,7 +1755,6 @@ orbital CodingAgentOrbital {
   trait ReadBehavior = OrbTools.traits.AgentOrbTools {
     listens {
       CodingAgent.WORKDIR_SET -> ORB_TOOLS_CWD
-      AgentTools.TOOL_PENDING -> TOOL_PENDING
       CodingTools.LOOKUP_READ -> ORB_READ_BEHAVIOR
       BehaviorLookup.ORB_LOOKUP_FOUND -> OrbLookupFound
       BehaviorLookup.ORB_LOOKUP_FAILED -> OrbLookupFailed
@@ -1766,14 +1781,17 @@ orbital CodingAgentOrbital {
         @label "Topics left out"
         @description "Registry topics find_behaviors never answers; spec holds design contracts, not behaviors to compose."
         @tier "policy"
+      callKeyPrefix : string = "tool-call:"
+        @label "Call key prefix"
+        @description "The start of the key std-agent-tool-loop gives a dispatched tool call; the call id follows it."
+        @tier "policy"
     }
     initial: ready
 
     state ready {
       INIT -> ready
-      TOOL_PENDING -> ready
-        (set @entity.callId @payload.callId)
       FIND_BEHAVIORS -> searching
+        (set @entity.callId (str/slice @payload.key (str/len @config.callKeyPrefix)))
         (set @entity.query @payload.query)
         (emit SEARCH_BEHAVIORS { paths: @config.scope, exposure: [], traits: false, query: @payload.query, take: @config.take, skipTopics: @config.skipTopics })
     }
@@ -1813,16 +1831,12 @@ orbital CodingAgentOrbital {
 
     listens {
       FIND_BEHAVIORS -> input {
+        key : CallKey @description "The loop's key for the call, filled by std-agent-tool-loop: `tool-call:` followed by the call id"
         query : string!
       }
         @description "Find installed behaviors by what they do: the best few by meaning, each with its score and description."
         @synonyms "find behaviors, search behaviors, which behavior does this"
-      AgentTools.TOOL_PENDING -> TOOL_PENDING
       CodingTools.LOOKUP_FIND -> FIND_BEHAVIORS
-      TOOL_PENDING {
-        callId : string!
-        tool : string!
-      }
       CatalogVectors.CATALOG_VECTORS_RANKED -> RANKED
       CatalogVectors.CATALOG_VECTORS_REFUSED -> REFUSED
       RANKED {
@@ -1925,48 +1939,106 @@ orbital CodingAgentOrbital {
   trait CvStore = Store.traits.VectorLookup {
     listens {
       CvResolve.VECTOR_LOOKUP_MANY -> VECTOR_LOOKUP_MANY
-      CvWrite.VECTOR_LOOKUP_MANY -> VECTOR_LOOKUP_MANY
-      CvSig6.SIG6_DONE -> SIG6_DONE
-      CvSig6.SIG6_REFUSED -> SIG6_REFUSED
+      CvStoreSig6.SIG6_DONE -> SIG6_DONE
+      CvStoreSig6.SIG6_REFUSED -> SIG6_REFUSED
     }
   }
+
+  trait CvStoreSig6 = Sig6.traits.Sig6 {
+    listens {
+      CvStore.SIG6 -> SIG6
+      CvStoreBigCmp.BIGCMP_ANSWERED -> BIGCMP_ANSWERED
+      CvStoreF32.F32_ENCODED -> F32_ENCODED
+      CvStoreF32.F32_REFUSED -> F32_REFUSED
+    }
+  }
+
+  trait CvStoreF32 = F32.traits.F32Encode {
+    listens {
+      CvStoreSig6.F32_ENCODE -> F32_ENCODE
+    }
+  }
+
+  trait CvStoreBigCmp = BigCmp.traits.BigCmp {
+    listens {
+      CvStoreSig6.BIGCMP_BATCH -> BIGCMP_BATCH
+    }
+  }
+
+  trait CvWriteStore = Store.traits.VectorLookup {
+    listens {
+      CvWrite.VECTOR_LOOKUP_MANY -> VECTOR_LOOKUP_MANY
+      CvWriteStoreSig6.SIG6_DONE -> SIG6_DONE
+      CvWriteStoreSig6.SIG6_REFUSED -> SIG6_REFUSED
+    }
+  }
+
+  trait CvWriteStoreSig6 = Sig6.traits.Sig6 {
+    listens {
+      CvWriteStore.SIG6 -> SIG6
+      CvWriteStoreBigCmp.BIGCMP_ANSWERED -> BIGCMP_ANSWERED
+      CvWriteStoreF32.F32_ENCODED -> F32_ENCODED
+      CvWriteStoreF32.F32_REFUSED -> F32_REFUSED
+    }
+  }
+
+  trait CvWriteStoreF32 = F32.traits.F32Encode {
+    listens {
+      CvWriteStoreSig6.F32_ENCODE -> F32_ENCODE
+    }
+  }
+
+  trait CvWriteStoreBigCmp = BigCmp.traits.BigCmp {
+    listens {
+      CvWriteStoreSig6.BIGCMP_BATCH -> BIGCMP_BATCH
+    }
+  }
+
+  trait CvQuantize = Quantize.traits.VectorQuantize {
+    listens {
+      CvWrite.QUANTIZE -> QUANTIZE
+      CvQuantizeF32.F32_ENCODED -> F32_ENCODED
+      CvQuantizeF32.F32_REFUSED -> F32_REFUSED
+      CvQuantizeSig6.SIG6_DONE -> SIG6_DONE
+      CvQuantizeSig6.SIG6_REFUSED -> SIG6_REFUSED
+    }
+  }
+
+  trait CvQuantizeF32 = F32.traits.F32Encode {
+    listens {
+      CvQuantize.F32_ENCODE -> F32_ENCODE
+    }
+  }
+
+  trait CvQuantizeSig6 = Sig6.traits.Sig6 {
+    listens {
+      CvQuantize.SIG6 -> SIG6
+      CvQuantizeBigCmp.BIGCMP_ANSWERED -> BIGCMP_ANSWERED
+      CvQuantizeSig6F32.F32_ENCODED -> F32_ENCODED
+      CvQuantizeSig6F32.F32_REFUSED -> F32_REFUSED
+    }
+  }
+
+  trait CvQuantizeSig6F32 = F32.traits.F32Encode {
+    listens {
+      CvQuantizeSig6.F32_ENCODE -> F32_ENCODE
+    }
+  }
+
+  trait CvQuantizeBigCmp = BigCmp.traits.BigCmp {
+    listens {
+      CvQuantizeSig6.BIGCMP_BATCH -> BIGCMP_BATCH
+    }
+  }
+
   trait CvWrite = Write.traits.VectorWrite {
     listens {
       CvResolve.VECTOR_WRITE -> VECTOR_WRITE
       CvQuantize.QUANTIZED -> QUANTIZED
       CvQuantize.QUANTIZE_REFUSED -> QUANTIZE_REFUSED
-      CvStore.VECTOR_RESOLVED -> VECTOR_RESOLVED
-      CvStore.VECTOR_REFUSED -> VECTOR_REFUSED
+      CvWriteStore.VECTOR_RESOLVED -> VECTOR_RESOLVED
+      CvWriteStore.VECTOR_REFUSED -> VECTOR_REFUSED
       CvDelay.ELAPSED -> ELAPSED
-    }
-  }
-  trait CvQuantize = Quantize.traits.VectorQuantize {
-    listens {
-      CvWrite.QUANTIZE -> QUANTIZE
-      CvF32.F32_ENCODED -> F32_ENCODED
-      CvF32.F32_REFUSED -> F32_REFUSED
-      CvSig6.SIG6_DONE -> SIG6_DONE
-      CvSig6.SIG6_REFUSED -> SIG6_REFUSED
-    }
-  }
-  trait CvF32 = F32.traits.F32Encode {
-    listens {
-      CvQuantize.F32_ENCODE -> F32_ENCODE
-      CvSig6.F32_ENCODE -> F32_ENCODE
-    }
-  }
-  trait CvSig6 = Sig6.traits.Sig6 {
-    listens {
-      CvQuantize.SIG6 -> SIG6
-      CvStore.SIG6 -> SIG6
-      CvBigCmp.BIGCMP_ANSWERED -> BIGCMP_ANSWERED
-      CvF32.F32_ENCODED -> F32_ENCODED
-      CvF32.F32_REFUSED -> F32_REFUSED
-    }
-  }
-  trait CvBigCmp = BigCmp.traits.BigCmp {
-    listens {
-      CvSig6.BIGCMP_BATCH -> BIGCMP_BATCH
     }
   }
   trait CvDelay = Delay.traits.Delay {
@@ -2086,5 +2158,5 @@ orbital CodingAgentOrbital {
     }
   }
 
-  page boot as CodingAgentStart -> CodingAgent, CodingTools, ArgsCli, AgentTools, ReadBehavior, BehaviorLookup, AgentProgress, AgentFileTools, PdfText, PdfCli, LlmRoute, LlmOpenAi, LlmAnthropic, LlmDeepSeek, LlmKimi, LlmOpenRouter, LlmLmStudio, LlmOrbGen, LlmMasar, OpenAiRequest, OpenAiRequestDelay, OpenAiRequestDeadline, OpenAiHttp, OpenAiHttpFrame, AnthropicRequest, AnthropicRequestDelay, AnthropicRequestDeadline, AnthropicHttp, AnthropicHttpFrame, DeepSeekRequest, DeepSeekRequestDelay, DeepSeekRequestDeadline, DeepSeekHttp, DeepSeekHttpFrame, KimiRequest, KimiRequestDelay, KimiRequestDeadline, KimiHttp, KimiHttpFrame, OpenRouterRequest, OpenRouterRequestDelay, OpenRouterRequestDeadline, OpenRouterHttp, OpenRouterHttpFrame, LmStudioRequest, LmStudioRequestDelay, LmStudioRequestDeadline, LmStudioHttp, LmStudioHttpFrame, OrbGenRequest, OrbGenRequestDelay, OrbGenRequestDeadline, OrbGenHttp, OrbGenHttpFrame, MasarRequest, MasarRequestDelay, MasarRequestDeadline, MasarHttp, MasarHttpFrame, OrbRunner, GateRunner, GitRunner, PnpmRunner, BehaviorSearch, CatalogVectors, CvTexts, CvSources, CvResolve, CvStore, CvWrite, CvQuantize, CvF32, CvSig6, CvBigCmp, CvDelay, ResolveLlmOrShared, ResolveLlmOrOwn, ResolveLlmOaShared, ResolveLlmOaOwn, ResolveLlmLm, ResolveLlmLmAt, ResolveOrSharedWait, ResolveOrSharedRequest, ResolveOrSharedHttp, ResolveOrOwnWait, ResolveOrOwnRequest, ResolveOrOwnHttp, ResolveOaSharedWait, ResolveOaSharedRequest, ResolveOaSharedHttp, ResolveOaOwnWait, ResolveOaOwnRequest, ResolveOaOwnHttp, ResolveLmWait, ResolveLmAtWait, ResolveLmRequest, ResolveLmAtRequest, ResolveLmHttp, ResolveLmAtHttp
+  page boot as CodingAgentStart -> ArgsCli, AgentTools, ReadBehavior, BehaviorLookup, AgentProgress, AgentFileTools, PdfText, PdfCli, LlmRoute, LlmOpenAi, LlmAnthropic, LlmDeepSeek, LlmKimi, LlmOpenRouter, LlmLmStudio, LlmOrbGen, LlmMasar, OpenAiRequest, OpenAiRequestDelay, OpenAiRequestDeadline, OpenAiHttp, OpenAiHttpFrame, AnthropicRequest, AnthropicRequestDelay, AnthropicRequestDeadline, AnthropicHttp, AnthropicHttpFrame, DeepSeekRequest, DeepSeekRequestDelay, DeepSeekRequestDeadline, DeepSeekHttp, DeepSeekHttpFrame, KimiRequest, KimiRequestDelay, KimiRequestDeadline, KimiHttp, KimiHttpFrame, OpenRouterRequest, OpenRouterRequestDelay, OpenRouterRequestDeadline, OpenRouterHttp, OpenRouterHttpFrame, LmStudioRequest, LmStudioRequestDelay, LmStudioRequestDeadline, LmStudioHttp, LmStudioHttpFrame, OrbGenRequest, OrbGenRequestDelay, OrbGenRequestDeadline, OrbGenHttp, OrbGenHttpFrame, MasarRequest, MasarRequestDelay, MasarRequestDeadline, MasarHttp, MasarHttpFrame, OrbRunner, GateRunner, GitRunner, PnpmRunner, BehaviorSearch, CatalogVectors, CvTexts, CvSources, CvResolve, CvStore, CvStoreSig6, CvStoreF32, CvStoreBigCmp, CvWriteStore, CvWriteStoreSig6, CvWriteStoreF32, CvWriteStoreBigCmp, CvQuantize, CvQuantizeF32, CvQuantizeSig6, CvQuantizeSig6F32, CvQuantizeBigCmp, CvWrite, CvDelay, ResolveLlmOrShared, ResolveLlmOrOwn, ResolveLlmOaShared, ResolveLlmOaOwn, ResolveLlmLm, ResolveLlmLmAt, ResolveOrSharedWait, ResolveOrSharedRequest, ResolveOrSharedHttp, ResolveOrOwnWait, ResolveOrOwnRequest, ResolveOrOwnHttp, ResolveOaSharedWait, ResolveOaSharedRequest, ResolveOaSharedHttp, ResolveOaOwnWait, ResolveOaOwnRequest, ResolveOaOwnHttp, ResolveLmWait, ResolveLmAtWait, ResolveLmRequest, ResolveLmAtRequest, ResolveLmHttp, ResolveLmAtHttp, CodingAgent, CodingTools
 }

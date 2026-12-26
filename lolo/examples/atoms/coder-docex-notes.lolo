@@ -3,9 +3,12 @@ app coder-docex-notes [
   description: "std-orb-docex-notes — a stored list with a form: the list loads on mount, the form saves a new note, and a listens route reloads the list."
 ]
 orbital NotesOrbital {
+  uses SeedRows from "std/behaviors/std-seed-instances"
   entity Note [persistent: docex_notes, browser] {
-    @create none "A program that holds these rows signs no one in, so any visitor may create them."
-    @read none "This program declares no identity entity, so it has no signed-in viewer to scope reads to: every visitor may read these rows."
+    @create (or (= @user.program true) (= @user.roster false) (!= @user.role "anonymous"))
+    @read (or (= @user.roster false) (!= @user.role "anonymous"))
+    @update none "No viewer changes these rows: only the program's own steps do (EXEC-FIELD-6)."
+    @delete none "No viewer removes these rows: only the program's own steps do (EXEC-FIELD-6)."
     id : string!
     title : string!
     body : string = ""
@@ -15,6 +18,8 @@ orbital NotesOrbital {
       { id: "N-2", title: "Run orb validate", body: "Zero errors and zero warnings is the bar.", createdAt: "2026-12-01T09:00:02Z" }
     ]
   }
+
+  trait NoteSeed = SeedRows.traits.SeedInstances { }
 
   trait NoteList -> Note [client] {
     initial: loading
@@ -32,6 +37,9 @@ orbital NotesOrbital {
     }
 
     state ready {
+      INIT -> loading
+        (fetch Note { limit: 100, orderBy: "createdAt",emit: { success: NotesLoaded, failure: NotesFailed } })
+        (render-ui main { type: skeleton, variant: list, rows: 2 })
       OPEN -> ready
         (emit MOVED { event: "OPEN" })
         (notify info (str/concat ?row.title ": " ?row.body))
@@ -105,5 +113,5 @@ orbital NotesOrbital {
     }
   }
 
-  page "/notes" -> NotesStage
+  page "/notes" -> NoteSeed, NotesStage, NoteList, NoteForm [access: public]
 }
