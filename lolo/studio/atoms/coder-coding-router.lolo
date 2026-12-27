@@ -14,6 +14,7 @@ uses Http from "std/behaviors/std-http-client"
 uses Frame from "std/behaviors/std-http-frame"
 uses Session from "std/behaviors/std-agent-session"
 uses Shell from "std/behaviors/std-app-layout"
+uses Workspace from "std/behaviors/std-workspace-layout"
 uses Guest from "std/behaviors/std-guest-session"
 uses Cache from "std/behaviors/std-behavior-cache"
 
@@ -35,6 +36,7 @@ type RouteSettings = { settings : [RouteSetting]! }
 type RouteOutcome = { at : string!, behavior : string!, role : "organism" | "extra"!, request : string!, file : string!, code : string!, status : number!, modelCalls : number!, toolCalls : number!, promptTokens : number!, completionTokens : number! }
 type CodingPreviewLazy = { behavior : string! }
 type CodingPreviewProgram = { name : string, orbitals : [orbital]!, lazySource : CodingPreviewLazy? }
+type CodingIdea = { icon : icon!, label : string!, prompt : string! }
 type CodingPreviewRead = { program : CodingPreviewProgram! }
 type NavItem = { label : string!, href : string!, icon : string, badge : string, children : [NavItem], roles : [string] }
 
@@ -666,7 +668,6 @@ orbital CodingChatOrbital {
       placeholder: "Describe a program, or a change to this conversation's program"
       emptyTitle: "What should the agent build?"
       links: []
-      actions: [{ id: "preview", label: "Preview", icon: "play" }]
     }
     listens {
       CodingConversationModel.AGENT_SESSION_SCENE -> AGENT_SESSION_SCENE
@@ -708,22 +709,23 @@ orbital CodingChatOrbital {
   }
 
   trait CodingPreview -> CodingPreviewDesk [server] {
-    @description "Runs the conversation's program for its person, answering PREVIEW_SHOWN once per Preview (the panel shows the read in progress itself): the header's Preview reads the file CodingChatFile names, resolves it with program/read and opens it on the guest stage, which runs it in that person's own browser with no host (std-guest-session runs client), so the program reaches no file, network or secret of the server."
+    @description "Runs the conversation's program for its person, answering PREVIEW_SHOWN once per run (the panel shows the read in progress itself): the panel's Run, and each program the agent writes, reads the file CodingChatFile names, resolves it with program/read and opens it on the guest stage, which runs it in that person's own browser with no host (std-guest-session runs client), so the program reaches no file, network or secret of the server."
     initial: idle
 
     state idle {
       INIT -> idle
-      CHAT_OPENED -> idle
+      CHAT_OPENED -> idle when (= (default ?chatId "") @entity.chatId)
+      CHAT_OPENED -> idle when (!= (default ?chatId "") @entity.chatId)
         (set @entity.chatId (default ?chatId ""))
+        (when (!= @entity.phase "closed") (do (set @entity.phase "closed") (emit STAGE_CLOSE {}) (emit PREVIEW_SHOWN { phase: "closed", error: "" })))
       SENT_IN_CHAT -> idle
         (set @entity.chatId ?chatId)
-      ACTION -> idle when (and (= ?id "preview") (= @entity.chatId ""))
+      RUN -> idle when (= @entity.chatId "")
         (set @entity.phase "empty")
         (emit PREVIEW_SHOWN { phase: "empty", error: "" })
-      ACTION -> idle when (and (= ?id "preview") (!= @entity.chatId ""))
+      RUN -> idle when (!= @entity.chatId "")
         (set @entity.phase "reading")
         (emit PREVIEW_LOOKUP { chatId: @entity.chatId })
-      ACTION -> idle when (!= ?id "preview")
       PREVIEW_LOOKUP -> idle
         (fetch CodingChatFile { filter: (and (= (object/get @entity id) ?chatId) (= (object/get @entity ownerId) @user.id)), limit: 1, emit: { success: FILE_FOUND, failure: FILE_LOST } })
       FILE_FOUND -> idle when (= (array/len ?data) 0)
@@ -778,7 +780,8 @@ orbital CodingChatOrbital {
     listens {
       CodingChatKeeper.ASSISTANT_CHAT_OPENED -> CHAT_OPENED
       CodingChatKeeper.ASSISTANT_SEND_IN_CHAT -> SENT_IN_CHAT
-      CodingConversationModel.ASSISTANT_ACTION -> ACTION
+      CodingPreviewPanel.PREVIEW_RUN -> RUN
+      CodingChat.ASSISTANT_FILE -> RUN
       CodingPreviewPanel.PREVIEW_CLOSED -> CLOSE
       CHAT_OPENED {
         chatId : string
@@ -788,73 +791,127 @@ orbital CodingChatOrbital {
         message : string!
         page : string
       }
-      ACTION {
-        id : string!
-      }
+      RUN
       CLOSE
     }
   }
 
   trait CodingPreviewPanel -> CodingPreviewDesk [client] {
-    @description "The preview drawer: the running program on the guest stage, a note while it is read, when the conversation has no program yet or when it could not be read, and a close that ends the guest."
-    initial: closed
-
-    state closed {
-      INIT -> closed
-      ASKED -> open when (= ?id "preview")
-        (set @entity.phase "reading")
-        (set @entity.error "")
-        (emit PANEL_DRAW {})
-      ASKED -> closed when (!= ?id "preview")
-      SHOWN -> closed when (= ?phase "closed")
-      SHOWN -> open when (!= ?phase "closed")
-        (set @entity.phase ?phase)
-        (set @entity.error ?error)
-        (emit PANEL_DRAW {})
+    @description "The app panel beside the conversation: the conversation's program running on the guest stage under a bar with its state and Run or Stop, ideas to start from before there is a program, and the reason when it does not open."
+    config {
+      title : string = "Your app"
+        @label "Panel title"
+        @tier "presentation"
+      ideas : [CodingIdea] = [
+        { icon: "timer", label: "Kitchen timer", prompt: "Make a kitchen timer with start, pause and reset" }
+        { icon: "list-checks", label: "Shared to-do list", prompt: "Make a to-do list where I can add, finish and delete tasks" }
+        { icon: "wallet", label: "Expense tracker", prompt: "Make an expense tracker with categories and a monthly total" }
+      ]
+        @label "Ideas to start from"
+        @description "Requests offered while the conversation has no program; pressing one sends it to the agent."
+        @tier "presentation"
     }
+    initial: shown
 
-    state open {
-      INIT -> closed
-        (render-ui drawer null)
-      SHOWN -> closed when (= ?phase "closed")
-        (render-ui drawer null)
-      SHOWN -> open when (!= ?phase "closed")
+    state shown {
+      INIT -> shown
+        (emit PANEL_DRAW {})
+      SHOWN -> shown
         (set @entity.phase ?phase)
         (set @entity.error ?error)
         (emit PANEL_DRAW {})
-      ASKED -> open when (= ?id "preview")
+      WRITTEN -> shown
         (set @entity.phase "reading")
         (set @entity.error "")
         (emit PANEL_DRAW {})
-      ASKED -> open when (!= ?id "preview")
-      PANEL_DRAW -> open
-        (render-ui drawer { type: drawer, isOpen: true, modal: false, title: "Preview", position: right, width: "min(720px, 96vw)", closeEvent: PANEL_CLOSE, children: [
-          (if (= @entity.phase "running") @trait.GuestStage
-          (if (= @entity.phase "reading") { type: skeleton, variant: card, rows: 3 }
-          (if (= @entity.phase "empty") { type: empty-state, icon: "file-code", title: "No program yet", description: "Ask the agent for a program first; Preview runs the file it writes." }
-          { type: alert, variant: error, message: (str/concat "The program could not be opened: " @entity.error) })))] })
-      PANEL_CLOSE -> closed
-        (render-ui drawer null)
+      PANEL_RUN -> shown
+        (set @entity.phase "reading")
+        (set @entity.error "")
+        (emit PREVIEW_RUN {})
+        (emit PANEL_DRAW {})
+      PANEL_STOP -> shown
+        (set @entity.phase "closed")
         (emit PREVIEW_CLOSED {})
+        (emit PANEL_DRAW {})
+      PANEL_IDEA -> shown
+        (emit ASSISTANT_ASK { message: ?prompt })
+      PANEL_DRAW -> shown
+        (render-ui main { type: stack, direction: vertical, gap: none, className: "h-full min-h-0 bg-card", children: [
+          { type: stack, direction: horizontal, align: center, justify: between, gap: sm, className: "shrink-0 border-b border-border px-4 py-3", children: [
+            { type: stack, direction: horizontal, align: center, gap: sm, children: [
+              { type: typography, variant: h5, className: "hidden lg:block", content: @config.title }
+              (if (= @entity.phase "running") { type: badge, variant: success, label: "Running" } (if (= @entity.phase "reading") { type: badge, variant: neutral, label: "Opening" } (if (= @entity.phase "failed") { type: badge, variant: error, label: "Did not open" } null)))
+            ] }
+            (if (= @entity.phase "running")
+              { type: stack, direction: horizontal, gap: xs, children: [
+                { type: button, variant: ghost, size: sm, icon: "rotate-ccw", label: "Restart", action: PANEL_RUN }
+                { type: button, variant: ghost, size: sm, icon: "square", label: "Stop", action: PANEL_STOP }
+              ] }
+              { type: button, variant: primary, size: sm, icon: "play", label: "Run", disabled: (= @entity.phase "reading"), action: PANEL_RUN })
+          ] }
+          { type: box, className: "flex-1 min-h-0 overflow-y-auto p-4", children: [
+            (if (= @entity.phase "running") @trait.GuestStage
+            (if (= @entity.phase "reading") { type: skeleton, variant: card, rows: 4 }
+            (if (= @entity.phase "failed") { type: stack, direction: vertical, gap: md, children: [
+              { type: alert, variant: error, title: "This app does not open yet", message: @entity.error }
+              { type: typography, variant: body, color: muted, content: "Tell the agent what you expected and it will fix the program." }
+            ] }
+            { type: stack, direction: vertical, align: center, justify: center, gap: lg, className: "h-full mx-auto w-full max-w-md", children: [
+              { type: empty-state, icon: "app-window", title: (if (= @entity.phase "empty") "No app yet" "Your app runs here"), description: "Describe an app in the conversation and it opens here as soon as it is written. Press Run to open it again." }
+              { type: stack, direction: vertical, gap: sm, className: "w-full", children: (array/map @config.ideas (fn idea { type: button, variant: secondary, icon: @idea.icon, label: @idea.label, className: "w-full justify-start", action: PANEL_IDEA, actionPayload: { prompt: @idea.prompt } })) }
+            ] })))
+          ] }
+        ] })
     }
 
     emits {
       PANEL_DRAW
+      PREVIEW_RUN -> external { }
+        @description "The person asked to run the conversation's program."
       PREVIEW_CLOSED -> external { }
-        @description "The person closed the preview."
+        @description "The person stopped the running program."
+      ASSISTANT_ASK -> external {
+        message : string!
+      }
+        @description "An idea was picked: it is sent to the agent as the person's message."
     }
 
     listens {
       CodingPreview.PREVIEW_SHOWN -> SHOWN
-      CodingConversationModel.ASSISTANT_ACTION -> ASKED
-      ASKED {
-        id : string!
-      }
+      CodingChat.ASSISTANT_FILE -> WRITTEN
+      WRITTEN
       SHOWN {
         phase : "closed" | "reading" | "running" | "empty" | "failed"!
         error : string!
       }
-      PANEL_CLOSE
+      PANEL_RUN
+      PANEL_STOP
+      PANEL_IDEA {
+        prompt : string!
+      }
+    }
+  }
+
+  trait CodingColumn -> CodingPreviewDesk [client] {
+    @description "The conversation's column: centred, padded and as tall as the workspace, so the message box stays at the bottom."
+    initial: shown
+
+    state shown {
+      INIT -> shown
+        (render-ui main { type: box, className: "mx-auto flex h-full min-h-0 w-full max-w-3xl flex-col px-4 py-4", children: [@trait.CodingConversation] })
+    }
+  }
+
+  trait CodingWorkspace = Workspace.traits.WorkspaceLayout {
+    config {
+      mainTrait: @trait.CodingColumn
+      showSidebar: false
+      showSecondarySidebar: true
+      secondarySidebarTrait: @trait.CodingPreviewPanel
+      secondarySidebarLabel: "Your app"
+      secondarySidebarIcon: "app-window"
+      secondarySidebarWidth: 50
+      secondarySidebarMinSize: 360
     }
   }
 
@@ -890,8 +947,12 @@ orbital CodingChatOrbital {
       viewerRole: (default @user.role "")
       appName: @config.appName
       navItems: @config.navItems
-      contentTrait: <trait.CodingConversation />
-      contentClassName: "mx-auto flex w-full max-w-3xl flex-col h-[calc(100vh-9rem)] min-h-0"
+      contentTrait: @trait.CodingWorkspace
+      layoutMode: rail
+      fullBleed: true
+      showSearch: false
+      showNotifications: false
+      contentClassName: "h-full min-h-0 w-full"
     }
   }
 

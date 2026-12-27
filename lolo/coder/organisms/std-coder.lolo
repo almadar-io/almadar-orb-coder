@@ -55,6 +55,20 @@ orbital Chat = Routing.orbitals.CodingChatOrbital {
     navItems: [{ label: "Chat", href: "/", icon: "message-square" }, { label: "Account", href: "/account", icon: "user" }]
   }
   traits {
+    CodingConversation {
+      config {
+        toolLabels: [
+          { tool: "AgentAgentFileTools.READ_FILE", label: "Read the program" }
+          { tool: "AgentAgentFileTools.READ_LINES", label: "Read part of the program" }
+          { tool: "AgentAgentFileTools.SEARCH_FILE", label: "Searched the program" }
+          { tool: "AgentAgentFileTools.WRITE_FILE", label: "Wrote the program" }
+          { tool: "AgentAgentFileTools.EDIT_FILE", label: "Edited the program" }
+          { tool: "AgentCodingTools.ORB_READ_BEHAVIOR", label: "Read a building block" }
+          { tool: "AgentCodingTools.FIND_BEHAVIORS", label: "Looked for building blocks" }
+          { tool: "AgentCodingTools.RUN_REQUESTED", label: "Checked with orb" }
+        ]
+      }
+    }
     CodingChat {
       listens {
         CodingChatKeeper.ASSISTANT_SEND_IN_CHAT -> SEND_IN_CHAT
@@ -106,6 +120,9 @@ orbital People {
       viewerEmail: @user.email
       viewerRole: @user.role
       contentTrait: @trait.MyAccount
+      layoutMode: rail
+      showSearch: false
+      showNotifications: false
     }
   }
 
