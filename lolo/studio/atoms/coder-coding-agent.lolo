@@ -147,6 +147,7 @@ orbital CodingAgentOrbital {
     name : string @description "The command line shown in the approval dialog." = ""
     pendingCommand : string @description "The command waiting for the viewer's approval." = ""
     pendingArgs : [string] @description "The arguments of the command waiting for approval." = []
+    scope : [string] @description "The files the run works in, as SCOPE_SET named them." = []
     callId : string @description "The tool call the loop waits on." = ""
     creating : boolean @description "The run writes or changes the file (create), rather than only making it validate." = false
     dueNote : string @description "What the opening turn is told when it reaches its write budget." = ""
@@ -492,6 +493,10 @@ orbital CodingAgentOrbital {
         @label "Commands that run without asking"
         @tier "policy"
         @description "Entries are `command subcommand`, for example `orb validate`; a listed command runs without the viewer's approval."
+      argsInScope : boolean = false
+        @label "Command files stay in the scope's folder"
+        @tier "policy"
+        @description "When true and SCOPE_SET named files, orb validate takes only --deny-warnings, --json and paths in the folders of those files, and orb reference takes no file path; a composer serving several people sets it so one person's run cannot read another's files."
       lookupsPerValidate : number = 2
         @label "Lookups between validates"
         @tier "policy"
@@ -511,6 +516,11 @@ orbital CodingAgentOrbital {
       INIT -> ready
       RUN_MODE -> ready
         (set @entity.creating ?create)
+      SCOPE_SET -> ready
+        (set @entity.scope (array/map @payload.paths (fn p (default (os/path-normalize @p) ""))))
+      RUN_REQUESTED -> ready when (and @config.argsInScope (> (array/len @entity.scope) 0) (= @payload.command "orb") (or (and (= (default (array/first @payload.args) "") "validate") (array/some (array/slice @payload.args 1) (fn a (and (not (array/includes ["--deny-warnings" "--json"] @a)) (not (and (not (os/path-is-absolute @a)) (not (= (os/path-normalize @a) "..")) (not (str/startsWith (os/path-normalize @a) "../")) (array/some @entity.scope (fn s (or (= (os/path-normalize @a) @s) (= (os/path-dir @s) "") (= (os/path-dir @s) ".") (str/startsWith (os/path-normalize @a) (str/concat (os/path-dir @s) "/"))))))))))) (and (= (default (array/first @payload.args) "") "reference") (array/some (array/slice @payload.args 1) (fn t (or (str/startsWith @t "/") (str/startsWith @t ".") (str/includes @t "..")))))))
+        (set @entity.callId (str/slice @payload.key (str/len @config.callKeyPrefix)))
+        (emit TOOL_FAILED { callId: @entity.callId, error: "refused: the path is outside the folder this run works in" })
       FIND_BEHAVIORS -> ready when (and (not (default ?dueOpen false)) (>= @entity.lookups @config.lookupsPerValidate))
         (set @entity.callId (str/slice @payload.key (str/len @config.callKeyPrefix)))
         (emit TOOL_FAILED { callId: @entity.callId, error: "refused: run orb validate and fix the issue it names before looking up more" })
@@ -654,10 +664,14 @@ orbital CodingAgentOrbital {
         @description "Give a behavior's .lolo source to read as a worked example; with from and to, only those lines, numbered."
         @synonyms "read behavior, source, example"
       CodingAgent.RUN_MODE -> RUN_MODE
+      CodingAgent.SCOPE_SET -> SCOPE_SET
       *.TOOL_CONFIRM_RELAYED -> RUN_APPROVED
       *.TOOL_DECLINE_RELAYED -> RUN_DENIED
       RUN_MODE {
         create : boolean!
+      }
+      SCOPE_SET {
+        paths : [string]!
       }
       RUN_APPROVED {
         callId : string!

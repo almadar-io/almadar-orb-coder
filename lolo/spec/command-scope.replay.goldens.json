@@ -1,0 +1,55 @@
+{
+  "atom": "lolo/studio/atoms/coder-coding-agent.lolo",
+  "trait": "CodingTools",
+  "note": "Orb Coder: a member's run cannot point orb at another conversation's file",
+  "cases": [
+    {
+      "id": "validate-of-another-conversations-file-is-refused",
+      "config": { "autoApprove": ["orb validate", "orb reference"], "unlisted": "refuse", "argsInScope": true },
+      "steps": [
+        { "trait": "CodingTools", "from": "ready", "event": "RUN_REQUESTED", "payload": { "key": "tool-call:c1", "command": "orb", "args": ["validate", "workspace/u2/c9/secret.lolo"] }, "entity": { "id": "r", "scope": ["workspace/u1/c1/tasks.lolo"], "lookups": 0, "creating": false }, "identity": { "id": "u1", "role": "member" },
+          "expect": { "fired": true, "state": "ready", "neverEmits": ["RUN_ORB"], "emits": [{ "event": "TOOL_FAILED", "payload": { "callId": "c1", "error": "refused: the path is outside the folder this run works in" } }] } }
+      ]
+    },
+    {
+      "id": "validate-that-climbs-out-is-refused",
+      "config": { "autoApprove": ["orb validate", "orb reference"], "unlisted": "refuse", "argsInScope": true },
+      "steps": [
+        { "trait": "CodingTools", "from": "ready", "event": "RUN_REQUESTED", "payload": { "key": "tool-call:c1", "command": "orb", "args": ["validate", "workspace/u1/c1/../../../stack/Caddyfile"] }, "entity": { "id": "r", "scope": ["workspace/u1/c1/tasks.lolo"], "lookups": 0, "creating": false }, "identity": { "id": "u1", "role": "member" },
+          "expect": { "fired": true, "state": "ready", "neverEmits": ["RUN_ORB"], "emits": [{ "event": "TOOL_FAILED", "payload": { "callId": "c1", "error": "refused: the path is outside the folder this run works in" } }] } }
+      ]
+    },
+    {
+      "id": "reference-of-a-file-path-is-refused",
+      "config": { "autoApprove": ["orb validate", "orb reference"], "unlisted": "refuse", "argsInScope": true },
+      "steps": [
+        { "trait": "CodingTools", "from": "ready", "event": "RUN_REQUESTED", "payload": { "key": "tool-call:c1", "command": "orb", "args": ["reference", "./workspace/u2/c9/secret.lolo"] }, "entity": { "id": "r", "scope": ["workspace/u1/c1/tasks.lolo"], "lookups": 0, "creating": false }, "identity": { "id": "u1", "role": "member" },
+          "expect": { "fired": true, "state": "ready", "neverEmits": ["RUN_ORB"], "emits": [{ "event": "TOOL_FAILED", "payload": { "callId": "c1", "error": "refused: the path is outside the folder this run works in" } }] } }
+      ]
+    },
+    {
+      "id": "control-validate-of-the-own-file-runs",
+      "config": { "autoApprove": ["orb validate", "orb reference"], "unlisted": "refuse", "argsInScope": true },
+      "steps": [
+        { "trait": "CodingTools", "from": "ready", "event": "RUN_REQUESTED", "payload": { "key": "tool-call:c1", "command": "orb", "args": ["validate", "workspace/u1/c1/tasks.lolo", "--deny-warnings"] }, "entity": { "id": "r", "scope": ["workspace/u1/c1/tasks.lolo"], "lookups": 0, "creating": false }, "identity": { "id": "u1", "role": "member" },
+          "expect": { "fired": true, "state": "running", "neverEmits": ["TOOL_FAILED"], "emits": [{ "event": "RUN_ORB", "payload": { "stage": "run", "argv": ["validate", "workspace/u1/c1/tasks.lolo", "--deny-warnings"] } }] } }
+      ]
+    },
+    {
+      "id": "control-reference-of-a-behavior-runs",
+      "config": { "autoApprove": ["orb validate", "orb reference"], "unlisted": "refuse", "argsInScope": true },
+      "steps": [
+        { "trait": "CodingTools", "from": "ready", "event": "RUN_REQUESTED", "payload": { "key": "tool-call:c1", "command": "orb", "args": ["reference", "std/behaviors/std-browse"] }, "entity": { "id": "r", "scope": ["workspace/u1/c1/tasks.lolo"], "lookups": 0, "creating": false }, "identity": { "id": "u1", "role": "member" },
+          "expect": { "fired": true, "state": "running", "neverEmits": ["TOOL_FAILED"], "emits": [{ "event": "RUN_ORB", "payload": { "stage": "run", "argv": ["reference", "std/behaviors/std-browse"] } }] } }
+      ]
+    },
+    {
+      "id": "control-without-the-knob-any-path-runs",
+      "config": { "autoApprove": ["orb validate", "orb reference"], "unlisted": "refuse", "argsInScope": false },
+      "steps": [
+        { "trait": "CodingTools", "from": "ready", "event": "RUN_REQUESTED", "payload": { "key": "tool-call:c1", "command": "orb", "args": ["validate", "workspace/u2/c9/secret.lolo"] }, "entity": { "id": "r", "scope": ["workspace/u1/c1/tasks.lolo"], "lookups": 0, "creating": false }, "identity": { "id": "u1", "role": "member" },
+          "expect": { "fired": true, "state": "running", "neverEmits": ["TOOL_FAILED"], "emits": [{ "event": "RUN_ORB", "payload": { "stage": "run", "argv": ["validate", "workspace/u2/c9/secret.lolo"] } }] } }
+      ]
+    }
+  ]
+}

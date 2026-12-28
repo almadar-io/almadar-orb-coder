@@ -202,6 +202,7 @@ orbital Agent = Coding.orbitals.CodingAgentOrbital {
       config {
         autoApprove: ["orb validate", "orb reference"]
         unlisted: refuse
+        argsInScope: true
       }
     }
     AgentTools {
