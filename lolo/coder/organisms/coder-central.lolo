@@ -26,6 +26,8 @@ orbital Rows = Coder.orbitals.Rows {
       config {
         host: "10.250.62.2"
         url: "postgres://orb_coder@10.250.62.2:5432/orb_coder"
+        maxOpen: 4
+        poolMax: 4
       }
     }
   }
