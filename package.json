@@ -21,7 +21,7 @@
   "orb": {
     "prefix": "coder",
     "source": "lolo",
-    "language": "^1.7",
+    "language": ">=1.7",
     "sync": {
       "roots": [
         "studio-coding-agent",
